@@ -113,7 +113,7 @@ namespace UnityExplorer.CacheObject.Views
                 case 2: Occupant.SetUserValue(TypeFactory.CreateInstance(Occupant.FallbackType)); break;
             }
 
-            ExtraQuickActions.SetValueWithoutNotify(0);
+            ExtraQuickActions.value = 0;
         }
         
         public virtual GameObject CreateContent(GameObject parent)
@@ -224,7 +224,7 @@ namespace UnityExplorer.CacheObject.Views
             ExtraQuickActions.options.Add(new Dropdown.OptionData("Assign as Empty type"));
             _actions.transform.SetSiblingIndex(buttonHolder.transform.GetSiblingIndex());
             ExtraQuickActions.captionText.text = "&";
-            ExtraQuickActions.SetValueWithoutNotify(0);
+            ExtraQuickActions.value = 0;
             
             CopyButton = UIFactory.CreateButton(buttonHolder, "CopyButton", "Copy", new Color(0.13f, 0.13f, 0.13f, 1f));
             UIFactory.SetLayoutElement(CopyButton.Component.gameObject, minHeight: 25, minWidth: 28, flexibleWidth: 0);

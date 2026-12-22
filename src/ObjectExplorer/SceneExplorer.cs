@@ -49,6 +49,31 @@ namespace UnityExplorer.ObjectExplorer
                 timeOfLastUpdate = Time.realtimeSinceStartup;
                 UpdateTree();
             }
+
+            AddCameraFocusButtons();
+        }
+
+        private void AddCameraFocusButtons()
+        {
+            if (Tree?.ScrollPool?.CellPool == null)
+                return;
+
+            foreach (TransformCell cell in Tree.ScrollPool.CellPool)
+            {
+                if (cell?.UIRoot == null || cell.UIRoot.transform.Find("FocusCameraButton") != null)
+                    continue;
+
+                ButtonRef focusButton = UIFactory.CreateButton(cell.UIRoot, "FocusCameraButton", "◉", new Color(0.15f, 0.15f, 0.15f));
+                UIFactory.SetLayoutElement(focusButton.Component.gameObject, minWidth: 25, minHeight: 25, flexibleWidth: 0, flexibleHeight: 0);
+                focusButton.ButtonText.fontSize = 16;
+                focusButton.ButtonText.color = new Color(0.75f, 0.85f, 1f);
+                focusButton.Component.transform.SetSiblingIndex(cell.SiblingIndex.GameObject.transform.GetSiblingIndex());
+                focusButton.OnClick += () =>
+                {
+                    if (cell.cachedTransform != null && cell.cachedTransform.Value)
+                        FreeCamPanel.FocusCameraOn(cell.cachedTransform.Value);
+                };
+            }
         }
 
         public void UpdateTree()

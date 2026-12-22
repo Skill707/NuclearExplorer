@@ -61,6 +61,47 @@ namespace UnityExplorer.UI.Panels
             inspectButton.GameObject.SetActive(true);
         }
 
+        internal static void FocusCameraOn(Transform target)
+        {
+            if (!target)
+                return;
+
+            if (!inFreeCamMode)
+                BeginFreecam();
+
+            if (!ourCamera)
+                return;
+
+            Vector3 focusPoint = target.position;
+            float radius = 2f;
+            Renderer[] renderers = target.GetComponentsInChildren<Renderer>();
+            if (renderers.Length > 0)
+            {
+                Bounds bounds = renderers[0].bounds;
+                for (int i = 1; i < renderers.Length; i++)
+                    bounds.Encapsulate(renderers[i].bounds);
+
+                focusPoint = bounds.center;
+                radius = Mathf.Max(bounds.extents.magnitude, 0.5f);
+            }
+
+            float halfFovRadians = ourCamera.fieldOfView * 0.5f * Mathf.Deg2Rad;
+            float distance = Mathf.Max(radius / Mathf.Tan(halfFovRadians) * 1.25f, 5f);
+            Vector3 viewDirection = ourCamera.transform.forward;
+            if (viewDirection.sqrMagnitude < 0.001f)
+                viewDirection = Vector3.forward;
+
+            Vector3 cameraPosition = focusPoint - viewDirection.normalized * distance;
+            ourCamera.transform.position = cameraPosition;
+            ourCamera.transform.rotation = Quaternion.LookRotation(focusPoint - cameraPosition, Vector3.up);
+
+            currentUserCameraPosition = cameraPosition;
+            currentUserCameraRotation = ourCamera.transform.rotation;
+            lastSetCameraPosition = cameraPosition;
+            if (positionInput != null)
+                positionInput.Text = ParseUtility.ToStringForInput<Vector3>(cameraPosition);
+        }
+
         static void CacheMainCamera()
         {
             Camera currentMain = Camera.main;

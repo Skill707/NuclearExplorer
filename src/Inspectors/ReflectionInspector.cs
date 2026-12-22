@@ -251,7 +251,7 @@ namespace UnityExplorer.Inspectors
         {
             bool isExclude = this.nameFilter.StartsWith("-");
             string[] terms = (isExclude ? nameFilter.Substring(1) : nameFilter)
-                .Split('|', StringSplitOptions.RemoveEmptyEntries);
+                .Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
 
             filteredMembers.Clear();
 

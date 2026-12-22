@@ -23,7 +23,7 @@ namespace UnityExplorer.Helpers
                 return new[] { CreateInstance(t.GetElementType()!) };
 
             if (!t.IsGenericType)
-                return Array.Empty<object>();
+                return new object[0];
 
             return t.GetGenericArguments()
                 .Select(CreateInstance)

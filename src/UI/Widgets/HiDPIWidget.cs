@@ -25,14 +25,14 @@ namespace UnityExplorer.UI.Widgets
             UIFactory.SetLayoutElement(inputField.Component.gameObject, minHeight: 25, minWidth: 40);
             inputField.Component.GetOnEndEdit().AddListener(OnTimeInputEndEdit);
 
-            inputField.Text = UIManager.UICanvas.rootCanvas.scaleFactor.ToString("F2");
+            inputField.Text = UIManager.UICanvas.scaleFactor.ToString("F2");
         }
 
         private void OnTimeInputEndEdit(string val)
         {
             if (float.TryParse(val, out float f))
             {
-                UIManager.UICanvas.rootCanvas.scaleFactor = f;
+                UIManager.UICanvas.scaleFactor = f;
                 ConfigManager.DPI_Scaling_Factor.Value = f;
             }
         }
