@@ -33,11 +33,10 @@ namespace UnityExplorer.Runtime
             if (unitType != null)
                 foreach (var pair in preview.MappedTransforms)
                     foreach (Component part in pair.Value.gameObject.GetComponents(unitType))
-                        if (part && !parts.ContainsKey(part)) parts.Add(part, pair.Key);
+                        if (part && !preview.IsRemovedComponent(part) && !parts.ContainsKey(part)) parts.Add(part, pair.Key);
 
-            Component selectedPart = null;
-            for (Transform node = selectedSource; node && selectedPart == null; node = node.parent)
-                if (unitType != null) selectedPart = node.gameObject.GetComponent(unitType);
+            Component selectedPart = unitType == null ? null : selectedSource.gameObject.GetComponent(unitType);
+            if (selectedPart && preview.IsRemovedComponent(selectedPart)) selectedPart = null;
 
             var movingParts = new HashSet<Component>();
             if (selectedPart && parts.ContainsKey(selectedPart)) movingParts.Add(selectedPart);

@@ -4,21 +4,21 @@ namespace UnityExplorer.Runtime
     internal sealed class DesignerMeshPicker : IDisposable
     {
         internal enum Result { Hit, Miss, Loading, Unavailable }
+        private struct MeshHit { internal Transform Transform; internal float Distance; }
         private readonly DesignerAircraftPreview preview;
         private readonly DesignerMeshReadback readback;
-        private readonly Type unitPartType;
         private Mesh bakedMesh;
 
         internal DesignerMeshPicker(DesignerAircraftPreview preview, DesignerMeshReadback readback)
         {
             this.preview = preview;
             this.readback = readback;
-            unitPartType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("UnitPart", false)).FirstOrDefault(t => t != null);
         }
 
-        internal Result Pick(Ray ray, out Transform selected)
+        internal Result Pick(Ray ray, int requestedHit, out Transform selected, out int hitCount)
         {
             selected = null;
+            hitCount = 0;
             if (!preview.PreviewRoot) return Result.Miss;
             Renderer[] renderers = preview.PreviewRoot.GetComponentsInChildren<Renderer>(true);
             var candidates = new List<Renderer>();
@@ -44,12 +44,11 @@ namespace UnityExplorer.Runtime
             }
             if (loading) return Result.Loading;
 
-            float nearest = float.PositiveInfinity, unavailableDistance = float.PositiveInfinity;
-            Transform hit = null;
+            float unavailableDistance = float.PositiveInfinity;
+            var hits = new List<MeshHit>();
             foreach (Renderer renderer in candidates)
             {
                 if (!renderer || !renderer.bounds.IntersectRay(ray, out float boundsDistance)) continue;
-                if (boundsDistance > nearest) continue;
                 Vector3[] vertices;
                 int[] triangles;
                 if (renderer is SkinnedMeshRenderer skinned)
@@ -84,35 +83,28 @@ namespace UnityExplorer.Runtime
                 Matrix4x4 inverse = renderer.transform.worldToLocalMatrix;
                 Vector3 origin = inverse.MultiplyPoint3x4(ray.origin);
                 Vector3 direction = inverse.MultiplyVector(ray.direction);
+                float nearest = float.PositiveInfinity;
                 for (int i = 0; i + 2 < triangles.Length; i += 3)
                 {
                     int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
                     if (a < 0 || b < 0 || c < 0 || a >= vertices.Length || b >= vertices.Length || c >= vertices.Length) continue;
                     if (IntersectTriangle(origin, direction, vertices[a], vertices[b], vertices[c], out float distance) && distance < nearest)
-                    {
                         nearest = distance;
-                        hit = renderer.transform;
-                    }
                 }
+                if (!float.IsPositiveInfinity(nearest)) hits.Add(new MeshHit { Transform = renderer.transform, Distance = nearest });
             }
+            hits.Sort((a, b) => a.Distance.CompareTo(b.Distance));
+            var unique = new List<MeshHit>();
+            var seen = new HashSet<Transform>();
+            foreach (MeshHit candidate in hits)
+                if (candidate.Transform && seen.Add(candidate.Transform)) unique.Add(candidate);
+            hitCount = unique.Count;
+            if (hitCount == 0) return float.IsPositiveInfinity(unavailableDistance) ? Result.Miss : Result.Unavailable;
+            MeshHit hit = unique[Math.Max(0, requestedHit) % hitCount];
             // A missing nearer mesh could hide the apparent hit; do not select a wrong part.
-            if (!float.IsPositiveInfinity(unavailableDistance) && unavailableDistance <= nearest) return Result.Unavailable;
-            if (!hit) return Result.Miss;
-            selected = ResolvePart(hit);
+            if (!float.IsPositiveInfinity(unavailableDistance) && unavailableDistance <= hit.Distance) return Result.Unavailable;
+            selected = hit.Transform;
             return selected ? Result.Hit : Result.Miss;
-        }
-
-        private Transform ResolvePart(Transform target)
-        {
-            Transform fallback = target;
-            for (Transform node = target; node; node = node.parent)
-            {
-                if (!preview.TryGetPrefabTransform(node, out Transform source) || !source) break;
-                if (unitPartType == null) continue;
-                foreach (Component part in source.GetComponents(unitPartType))
-                    if (part && !preview.IsRemovedComponent(part)) return node;
-            }
-            return fallback;
         }
 
         private static bool IntersectTriangle(Vector3 origin, Vector3 direction, Vector3 a, Vector3 b, Vector3 c, out float distance)

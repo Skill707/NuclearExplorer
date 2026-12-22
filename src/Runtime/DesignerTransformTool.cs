@@ -77,6 +77,10 @@ namespace UnityExplorer.Runtime
         private bool pendingMeshPick;
         private Ray pendingMeshRay;
         private float pendingMeshStarted;
+        private int pendingMeshHit, lastMeshHit;
+        private Ray lastMeshRay;
+        private Vector2 pendingMeshMouse, lastMeshMouse;
+        private bool lastMeshPickValid;
         private readonly List<Vector2> aeroProjectionPoints = new();
         private sealed class WingPlanform
         {
@@ -193,7 +197,8 @@ namespace UnityExplorer.Runtime
             hoverAxis = -1;
             if (selected && !PointerOverUI() && TryHitAxis(camera, mouse, out int hovered, out _, out _)) hoverAxis = hovered;
             if (!InputManager.GetMouseButtonDown(0) || PointerOverUI()) return;
-            if (selected && TryHitAxis(camera, mouse, out int axis, out Vector2 direction, out float pixelLength))
+            bool alternate = InputManager.GetKey(KeyCode.LeftAlt) || InputManager.GetKey(KeyCode.RightAlt);
+            if (!alternate && selected && TryHitAxis(camera, mouse, out int axis, out Vector2 direction, out float pixelLength))
             {
                 dragAxis = axis;
                 dragSelection = DesignerSelectionGroup.Create(preview, selected, connected);
@@ -210,6 +215,11 @@ namespace UnityExplorer.Runtime
                 return;
             }
             pendingMeshRay = camera.ScreenPointToRay(mouse);
+            pendingMeshMouse = mouse;
+            bool sameRay = lastMeshPickValid && (lastMeshMouse - mouse).sqrMagnitude <= 36f &&
+                (lastMeshRay.origin - pendingMeshRay.origin).sqrMagnitude < 0.0001f &&
+                Vector3.Dot(lastMeshRay.direction, pendingMeshRay.direction) > 0.99999f;
+            pendingMeshHit = alternate && sameRay ? lastMeshHit + 1 : 0;
             pendingMeshStarted = Time.realtimeSinceStartup;
             pendingMeshPick = true;
             message = null;
@@ -219,7 +229,7 @@ namespace UnityExplorer.Runtime
         {
             if (!pendingMeshPick) return;
             if (MouseInspector.Inspecting) { pendingMeshPick = false; return; }
-            DesignerMeshPicker.Result result = meshPicker.Pick(pendingMeshRay, out Transform target);
+            DesignerMeshPicker.Result result = meshPicker.Pick(pendingMeshRay, pendingMeshHit, out Transform target, out int hitCount);
             if (result == DesignerMeshPicker.Result.Loading)
             {
                 if (Time.realtimeSinceStartup - pendingMeshStarted > 15f)
@@ -231,8 +241,15 @@ namespace UnityExplorer.Runtime
             if (result == DesignerMeshPicker.Result.Unavailable)
             { message = "Mesh data unavailable for selection."; return; }
             selected = result == DesignerMeshPicker.Result.Hit ? target : null;
+            lastMeshPickValid = result == DesignerMeshPicker.Result.Hit;
+            if (lastMeshPickValid)
+            {
+                lastMeshRay = pendingMeshRay;
+                lastMeshMouse = pendingMeshMouse;
+                lastMeshHit = pendingMeshHit % hitCount;
+            }
             RebuildSelection();
-            message = null;
+            message = pendingMeshHit > 0 && hitCount > 1 ? "Mesh " + (lastMeshHit + 1) + "/" + hitCount + ": " + selected.name : null;
         }
 
         private void ApplyDrag(Vector2 mouse)
@@ -892,6 +909,7 @@ namespace UnityExplorer.Runtime
         {
             if (!target.Part || !target.View || !preview.ContainsPrefabObject(target.Part)) return;
             pendingMeshPick = false;
+            lastMeshPickValid = false;
             selected = target.View;
             RebuildSelection();
             UIManager.ShowMenu = true;
