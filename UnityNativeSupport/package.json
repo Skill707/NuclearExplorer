@@ -1,0 +1,7 @@
+{
+  "name": "dev.nuclearexplorer.aircraft-data",
+  "version": "0.1.0",
+  "displayName": "NuclearExplorer Aircraft Data",
+  "description": "Unity Editor data containers for NuclearExplorer aircraft files.",
+  "unity": "6000.3"
+}

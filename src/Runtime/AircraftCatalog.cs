@@ -1,5 +1,4 @@
 using System.Collections;
-using System.Xml;
 using System.Xml.Linq;
 using HarmonyLib;
 using UnityExplorer.Helpers;
@@ -15,6 +14,7 @@ namespace UnityExplorer.Runtime
             internal string Id;
             internal string SourceKey;
             internal string RegisteredKey;
+            internal string StorageDirectory;
             internal UnityEngine.Object Definition;
             internal UnityEngine.Object Parameters;
             internal AircraftPrefabCopies Prefabs;
@@ -88,17 +88,19 @@ namespace UnityExplorer.Runtime
                 }
 
                 Directory.CreateDirectory(DirectoryPath);
-                foreach (string file in Directory.GetFiles(DirectoryPath, "*.aircraft.xml").OrderBy(p => p, StringComparer.Ordinal))
+                foreach (string directory in Directory.GetDirectories(DirectoryPath).OrderBy(p => p, StringComparer.Ordinal))
                 {
+                    if (!File.Exists(Path.Combine(directory, AircraftNativeStorage.DefinitionFile))) continue;
                     try
                     {
-                        XElement root = ReadFile(file);
+                        XElement root = AircraftNativeStorage.Read(directory);
                         string id = RequiredAttribute(root, "id");
-                        ValidateId(id, file);
+                        AircraftNativeStorage.ValidateId(id);
                         if (entries.Any(e => e.Id == id)) continue;
                         string sourceKey = RequiredAttribute(root, "sourceKey");
                         object source = GetSource(sourceKey);
                         Entry entry = MakeCopy(source, id, sourceKey);
+                        entry.StorageDirectory = directory;
                         try
                         {
                             object sourceParameters = ParametersOf(source);
@@ -117,13 +119,13 @@ namespace UnityExplorer.Runtime
                             UnityEngine.Object.Destroy(entry.Parameters);
                             throw;
                         }
-                        reportedFailures.Remove(file);
+                        reportedFailures.Remove(directory);
                         ExplorerCore.Log("Loaded saved aircraft: " + entry.RegisteredKey);
                     }
                     catch (Exception ex)
                     {
-                        if (reportedFailures.Add(file))
-                            ExplorerCore.LogWarning("Could not load aircraft file '" + Path.GetFileName(file) + "': " + (ex.InnerException?.Message ?? ex.Message));
+                        if (reportedFailures.Add(directory))
+                            ExplorerCore.LogWarning("Could not load aircraft folder '" + Path.GetFileName(directory) + "': " + (ex.InnerException?.Message ?? ex.Message));
                     }
                 }
             }
@@ -149,13 +151,14 @@ namespace UnityExplorer.Runtime
             Entry entry = MakeCopy(selected, Guid.NewGuid().ToString("N"), sourceKey);
             try
             {
+                entry.StorageDirectory = AircraftNativeStorage.CreateDirectoryPath(DirectoryPath, name, entry.Id);
                 Field(entry.Definition, "unitName").SetValue(entry.Definition, name);
                 Field(entry.Definition, "jsonKey").SetValue(entry.Definition, key);
                 entry.Prefabs = AircraftPrefabCopies.Create(entry.Parameters, entry.Id);
                 // Write first: a serialization failure must not leave a half-registered aircraft.
                 WriteEntry(entry, original);
                 try { Register(entry, original, encyclopedia); }
-                catch { File.Delete(PathFor(entry.Id)); throw; }
+                catch { AircraftNativeStorage.Delete(entry.StorageDirectory); throw; }
                 entries.Add(entry);
                 return entry;
             }
@@ -205,7 +208,7 @@ namespace UnityExplorer.Runtime
                         throw new InvalidOperationException("This aircraft is still in use by a unit. Remove that unit before deleting the aircraft.");
 
             // A failed file deletion must leave the registered aircraft intact.
-            File.Delete(PathFor(entry.Id));
+            AircraftNativeStorage.Delete(entry.StorageDirectory);
             AircraftDuplicatorPanel.RemoveHangarCopy(entry.Definition);
             if (lookup.Contains(entry.RegisteredKey) && ReferenceEquals(lookup[entry.RegisteredKey], entry.Definition))
                 lookup.Remove(entry.RegisteredKey);
@@ -299,44 +302,8 @@ namespace UnityExplorer.Runtime
                 foreach (var pair in values) Field(entry.Parameters, pair.Key).SetValue(entry.Parameters, pair.Value);
             }
             XElement prefabData = AircraftPrefabSnapshot.Write(entry.Prefabs, entry.Parameters, entry.Definition);
-            var document = new XDocument(new XElement("nuclearExplorerAircraft", new XAttribute("version", "1"),
-                new XAttribute("id", entry.Id), new XAttribute("sourceKey", entry.SourceKey), data, prefabData));
-            Directory.CreateDirectory(DirectoryPath);
-            string path = PathFor(entry.Id);
-            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false)))
-                    document.Save(writer);
-                if (File.Exists(path)) File.Replace(temporary, path, null);
-                else File.Move(temporary, path);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            AircraftNativeStorage.Write(entry.StorageDirectory, entry.Id, entry.SourceKey, data, prefabData);
         }
-
-        private static XElement ReadFile(string path)
-        {
-            var settings = new XmlReaderSettings { ProhibitDtd = true, XmlResolver = null };
-            using (var reader = XmlReader.Create(path, settings))
-            {
-                XElement root = XDocument.Load(reader).Root;
-                if (root == null || root.Name != "nuclearExplorerAircraft" || (string)root.Attribute("version") != "1")
-                    throw new InvalidDataException("Unsupported aircraft file.");
-                return root;
-            }
-        }
-
-        private static void ValidateId(string id, string path)
-        {
-            Guid parsed;
-            try { parsed = new Guid(id); }
-            catch (FormatException) { throw new InvalidDataException("Invalid aircraft file ID."); }
-            if (id.Length != 32 || !string.Equals(parsed.ToString("N"), id, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(Path.GetFileName(path), id + ".aircraft.xml", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Invalid aircraft file ID.");
-        }
-        private static string PathFor(string id) => Path.Combine(DirectoryPath, id + ".aircraft.xml");
         private static string RequiredAttribute(XElement element, string name) => (string)element.Attribute(name) ?? throw new InvalidDataException("Missing " + name);
         private static void RequireManaged(Entry entry) { if (entry == null || !entries.Contains(entry)) throw new InvalidOperationException("Select a created aircraft."); }
         private static object GetSource(string key)
