@@ -15,14 +15,58 @@ namespace UnityExplorer.Helpers
             public int GetHashCode(object obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
         }
 
-        private sealed class Context
+        internal sealed class Context
         {
             internal readonly Dictionary<object, string> Baseline = new(new IdentityComparer());
             internal readonly Dictionary<string, UnityEngine.Object> BaselineByPath = new();
             internal readonly Dictionary<object, int> Written = new(new IdentityComparer());
             internal readonly Dictionary<int, object> Read = new();
+            internal readonly Dictionary<object, string> LocalObjects = new(new IdentityComparer());
+            internal readonly Dictionary<string, UnityEngine.Object> LocalById = new();
+            internal bool PrefabSerialization;
             internal int NextId = 1;
         }
+
+        internal static Context CreatePrefabContext() => new Context { PrefabSerialization = true };
+
+        internal static void AddPrefabObject(Context context, string id, UnityEngine.Object value)
+        {
+            if (!value) return;
+            context.LocalObjects.Add(value, id);
+            context.LocalById.Add(id, value);
+        }
+
+        internal static void AddPrefabBaseline(Context context, object component, string path)
+        {
+            var seen = new HashSet<object>(new IdentityComparer());
+            seen.Add(component);
+            foreach (FieldInfo field in SerializableFields(component.GetType(), null))
+                if (IsUnitySerializedFieldType(field.FieldType))
+                    CollectBaseline(field.GetValue(component), path + "/" + Escape(field.DeclaringType.FullName) + ":" + Escape(field.Name), context, seen);
+        }
+
+        internal static void AddPrefabBaselineValue(Context context, object value, string path)
+            => CollectBaseline(value, path, context, new HashSet<object>(new IdentityComparer()));
+
+        internal static XElement WritePrefabMembers(object component, Context context)
+        {
+            var root = new XElement("fields");
+            foreach (FieldInfo field in SerializableFields(component.GetType(), null))
+            {
+                if (!IsUnitySerializedFieldType(field.FieldType)) continue;
+                var element = new XElement("field", new XAttribute("owner", field.DeclaringType.FullName), new XAttribute("name", field.Name));
+                try { element.Add(WriteValue(field.GetValue(component), context)); }
+                catch (Exception ex) { throw new InvalidDataException("Cannot save " + field.DeclaringType.FullName + "." + field.Name + ": " + ex.Message, ex); }
+                root.Add(element);
+            }
+            return root;
+        }
+
+        internal static void ReadPrefabMembers(XElement root, object component, Context context)
+            => ReadMembers(root, component, context, null);
+
+        internal static XElement WritePrefabValue(object value, Context context) => WriteValue(value, context);
+        internal static object ReadPrefabValue(XElement value, Type type, Context context) => ReadValue(value, type, context);
 
         internal static XElement Write(object definition, object parameters, object sourceDefinition, object sourceParameters)
         {
@@ -55,7 +99,10 @@ namespace UnityExplorer.Helpers
             if (target == null || (!target.GetType().IsValueType && !seen.Add(target)))
                 return;
             foreach (FieldInfo field in SerializableFields(target.GetType(), excluded))
+            {
+                if (context.PrefabSerialization && !IsUnitySerializedFieldType(field.FieldType)) continue;
                 CollectBaseline(field.GetValue(target), path + "/" + Escape(field.DeclaringType.FullName) + ":" + Escape(field.Name), context, seen);
+            }
         }
 
         private static void CollectBaseline(object value, string path, Context context, HashSet<object> seen)
@@ -96,6 +143,7 @@ namespace UnityExplorer.Helpers
         {
             foreach (FieldInfo field in SerializableFields(value.GetType(), excluded))
             {
+                if (context.PrefabSerialization && !IsUnitySerializedFieldType(field.FieldType)) continue;
                 var element = new XElement("field", new XAttribute("owner", field.DeclaringType.FullName), new XAttribute("name", field.Name));
                 try { element.Add(WriteValue(field.GetValue(value), context)); }
                 catch (Exception ex) { throw new InvalidDataException("Cannot save " + field.DeclaringType.FullName + "." + field.Name + ": " + ex.Message, ex); }
@@ -110,12 +158,16 @@ namespace UnityExplorer.Helpers
             Type type = value.GetType();
             if (value is UnityEngine.Object asset)
             {
+                if (context.LocalObjects.TryGetValue(asset, out string localId))
+                    return new XElement("local", new XAttribute("id", localId));
                 var node = new XElement("asset", new XAttribute("type", type.AssemblyQualifiedName),
                     new XAttribute("description", AircraftResourceReference.Describe(asset)));
                 if (context.Baseline.TryGetValue(asset, out string path))
                     node.Add(new XAttribute("source", path));
                 else
                 {
+                    if (context.PrefabSerialization && IsSceneObject(asset))
+                        throw new InvalidDataException("A prefab references an object outside its saved prefab hierarchy: " + asset.name);
                     // Never write an identifier which would resolve to a different loaded resource.
                     if (!ReferenceEquals(AircraftResourceReference.Resolve(type, AircraftResourceReference.Describe(asset)), asset))
                         throw new InvalidDataException("Resource reference cannot be identified uniquely: " + asset.name);
@@ -156,6 +208,8 @@ namespace UnityExplorer.Helpers
                     node.Add(new XElement("item", WriteValue(item, context)));
                 return node;
             }
+            if (value is IEnumerable)
+                throw new NotSupportedException("Unsupported collection type: " + type.FullName);
             if (!type.IsValueType && !type.IsSerializable)
                 throw new NotSupportedException("Non-serializable managed type: " + type.FullName);
             var result = new XElement("object", new XAttribute("type", type.AssemblyQualifiedName));
@@ -194,6 +248,13 @@ namespace UnityExplorer.Helpers
                 if (!context.Read.TryGetValue(refId, out object referenced) || !expected.IsInstanceOfType(referenced))
                     throw new InvalidDataException("Invalid managed reference " + refId);
                 return referenced;
+            }
+            if (kind == "local")
+            {
+                string id = (string)node.Attribute("id");
+                if (id == null || !context.LocalById.TryGetValue(id, out UnityEngine.Object local) || !local || !expected.IsInstanceOfType(local))
+                    throw new InvalidDataException("Invalid local prefab reference: " + id);
+                return local;
             }
             Type type = Type.GetType((string)node.Attribute("type"), false);
             if (type == null || (!expected.IsAssignableFrom(type) && Nullable.GetUnderlyingType(expected) != type))
@@ -280,12 +341,37 @@ namespace UnityExplorer.Helpers
         }
 
         private static bool IsScalar(Type type) => type.IsPrimitive || type.IsEnum || type == typeof(string) || type == typeof(decimal);
+        private static bool IsUnitySerializedFieldType(Type type)
+        {
+            if (type == null || typeof(Delegate).IsAssignableFrom(type) || typeof(IDictionary).IsAssignableFrom(type)) return false;
+            if (typeof(UnityEngine.Object).IsAssignableFrom(type)) return true;
+            if (type.IsArray) return type.GetArrayRank() == 1 && IsUnitySerializedFieldType(type.GetElementType());
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>))
+                return IsUnitySerializedFieldType(type.GetGenericArguments()[0]);
+            if (typeof(IEnumerable).IsAssignableFrom(type) && type != typeof(string)) return false;
+            return IsScalar(type) || type.IsValueType ||
+                type.IsSerializable || NativeValueProperties(type) != null;
+        }
         private static string[] NativeValueProperties(Type type)
         {
             if (type.FullName == "UnityEngine.AnimationCurve") return new[] { "keys", "preWrapMode", "postWrapMode" };
             if (type.FullName == "UnityEngine.Keyframe") return new[] { "time", "value", "inTangent", "outTangent", "inWeight", "outWeight", "weightedMode" };
             if (type.FullName == "UnityEngine.Gradient") return new[] { "colorKeys", "alphaKeys", "mode" };
+            if (type.FullName == "UnityEngine.RectOffset") return new[] { "left", "right", "top", "bottom" };
+            if (type.FullName == "UnityEngine.LayerMask") return new[] { "value" };
             return null;
+        }
+        private static bool IsSceneObject(UnityEngine.Object asset)
+        {
+            GameObject gameObject = asset as GameObject;
+            if (!gameObject && asset is Component component) gameObject = component.gameObject;
+            if (!gameObject) return false;
+            PropertyInfo sceneProperty = gameObject.GetType().GetProperty("scene", BindingFlags.Instance | BindingFlags.Public);
+            object scene = sceneProperty?.GetValue(gameObject, null);
+            MethodInfo isValid = scene?.GetType().GetMethod("IsValid", BindingFlags.Instance | BindingFlags.Public,
+                null, Type.EmptyTypes, null);
+            if (isValid == null) throw new InvalidDataException("Cannot determine whether a referenced GameObject belongs to a scene.");
+            return (bool)isValid.Invoke(scene, null);
         }
         private static string ScalarToString(object value, Type type) => type == typeof(char)
             ? ((int)(char)value).ToString(CultureInfo.InvariantCulture)
