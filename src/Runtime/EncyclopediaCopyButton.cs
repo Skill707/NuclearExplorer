@@ -115,7 +115,8 @@ namespace UnityExplorer.Runtime
             inspectDefinitionButton.Component.gameObject.SetActive(isAircraft);
             inspectParametersButton.Component.gameObject.SetActive(isAircraft);
             inspectPrefabButton.Component.gameObject.SetActive(isAircraft);
-            editButton.Component.gameObject.SetActive(isAircraft);
+            bool isCopy = isAircraft && AircraftCatalog.FindByDefinition(selectedAircraft) != null;
+            editButton.Component.gameObject.SetActive(isCopy);
             copyButton.Component.interactable = isAircraft && AircraftCatalog.FindByDefinition(selectedAircraft) == null;
             copyButton.ButtonText.text = "Copy";
             if (isAircraft)
@@ -137,7 +138,9 @@ namespace UnityExplorer.Runtime
                 int index = (int)indexField.GetValue(currentBrowser);
                 if (list == null || index < 0 || index >= list.Count || !ReferenceEquals(list[index], selectedAircraft))
                     throw new InvalidOperationException("The displayed aircraft changed. Select it again.");
-                EncyclopediaDesignerMode.Enter(currentBrowser, selectedAircraft);
+                AircraftCatalog.Entry entry = AircraftCatalog.FindByDefinition(selectedAircraft)
+                    ?? throw new InvalidOperationException("Designer Mode is available for aircraft copies only.");
+                EncyclopediaDesignerMode.Enter(currentBrowser, entry);
             }
             catch (Exception ex) { ExplorerCore.LogError("Could not enter Designer Mode: " + ex); }
         }

@@ -18,16 +18,18 @@ namespace UnityExplorer.Runtime
         private static readonly List<CanvasState> hidden = new();
         private static GameObject overlay;
         private static bool active;
+        internal static DesignerAircraftPreview Preview { get; private set; }
 
-        internal static void Enter(Component browser, UnityEngine.Object aircraft)
+        internal static void Enter(Component browser, AircraftCatalog.Entry aircraft)
         {
             if (active) return;
-            if (!browser || !aircraft) throw new InvalidOperationException("Select an aircraft first.");
+            if (!browser || aircraft == null) throw new InvalidOperationException("Select an aircraft copy first.");
             var canvases = FindEncyclopediaCanvases(browser);
             if (canvases.Count == 0) throw new InvalidOperationException("Encyclopedia UI canvas was not found.");
 
             try
             {
+                Preview = DesignerAircraftPreview.Create(browser, aircraft);
                 overlay = CreateOverlay();
                 active = true;
                 foreach (Canvas canvas in canvases)
@@ -48,6 +50,8 @@ namespace UnityExplorer.Runtime
         internal static void Exit()
         {
             active = false;
+            Preview?.Destroy();
+            Preview = null;
             foreach (CanvasState state in hidden)
             {
                 if (!state.Group) continue;
@@ -122,6 +126,7 @@ namespace UnityExplorer.Runtime
 
     internal sealed class DesignerOverlayLifetime : MonoBehaviour
     {
+        private void LateUpdate() => EncyclopediaDesignerMode.Preview?.Update();
         private void OnDestroy() => EncyclopediaDesignerMode.OverlayDestroyed(gameObject);
     }
 }
