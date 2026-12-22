@@ -3,6 +3,7 @@ using UnityExplorer.CacheObject.IValues;
 using UnityExplorer.CacheObject.Views;
 using UniverseLib.UI;
 using UniverseLib.UI.ObjectPool;
+using UnityExplorer.Runtime;
 
 namespace UnityExplorer.CacheObject
 {
@@ -24,6 +25,22 @@ namespace UnityExplorer.CacheObject
     public abstract class CacheObjectBase
     {
         public ICacheObjectController Owner { get; set; }
+        internal object DesignerTarget()
+        {
+            DesignerTransformTool tool = EncyclopediaDesignerMode.Tool;
+            if (!tool) return null;
+            ICacheObjectController owner = Owner;
+            var visited = new HashSet<ICacheObjectController>();
+            while (owner != null && visited.Add(owner))
+            {
+                if (tool.TracksInspectorTarget(owner.Target)) return owner.Target;
+                CacheObjectBase parent = owner.ParentCacheObject;
+                if (parent == null && owner is UnityExplorer.Inspectors.ReflectionInspector inspector)
+                    parent = inspector.HistoryParentCacheObject;
+                owner = parent?.Owner;
+            }
+            return null;
+        }
         public CacheObjectCell CellView { get; internal set; }
 
         public object Value { get; protected set; }

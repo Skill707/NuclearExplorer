@@ -203,7 +203,8 @@ namespace UnityExplorer.UI.Widgets
 
         void OnNameEndEdit(string value)
         {
-            Target.name = value;
+            GameObject target = Target;
+            EncyclopediaDesignerMode.InspectorEdit(target, () => target.name, v => target.name = (string)v, () => target.name = value);
             UpdateGameObjectInfo(false, true);
         }
 
@@ -235,7 +236,8 @@ namespace UnityExplorer.UI.Widgets
 
         void OnActiveSelfToggled(bool value)
         {
-            Target.SetActive(value);
+            GameObject target = Target;
+            EncyclopediaDesignerMode.InspectorEdit(target, () => target.activeSelf, v => target.SetActive((bool)v), () => target.SetActive(value));
             UpdateGameObjectInfo(false, true);
         }
 
@@ -243,7 +245,8 @@ namespace UnityExplorer.UI.Widgets
         {
             try
             {
-                Target.SetTag(value);
+                GameObject target = Target;
+                EncyclopediaDesignerMode.InspectorEdit(target, () => target.tag, v => target.SetTag((string)v), () => target.SetTag(value));
                 UpdateGameObjectInfo(false, true);
             }
             catch (Exception ex)
@@ -265,7 +268,8 @@ namespace UnityExplorer.UI.Widgets
 
         void OnLayerDropdownChanged(int value)
         {
-            Target.layer = value;
+            GameObject target = Target;
+            EncyclopediaDesignerMode.InspectorEdit(target, () => target.layer, v => target.layer = (int)v, () => target.layer = value);
             UpdateGameObjectInfo(false, true);
         }
 
@@ -274,7 +278,8 @@ namespace UnityExplorer.UI.Widgets
             try
             {
                 HideFlags enumVal = hideFlagsValues[FlagsDropdown.options[value].text];
-                Target.hideFlags = enumVal;
+                GameObject target = Target;
+                EncyclopediaDesignerMode.InspectorEdit(target, () => target.hideFlags, v => target.hideFlags = (HideFlags)v, () => target.hideFlags = enumVal);
 
                 UpdateGameObjectInfo(false, true);
             }
@@ -286,6 +291,21 @@ namespace UnityExplorer.UI.Widgets
 
         void OnDestroyClicked()
         {
+            if (EncyclopediaDesignerMode.Tool && EncyclopediaDesignerMode.Tool.TracksInspectorTarget(Target))
+            {
+                try
+                {
+                    EncyclopediaDesignerMode.Tool.DeleteInspectorPart(Target);
+                    InspectorManager.ReleaseInspector(Owner.Parent);
+                }
+                catch (Exception ex)
+                {
+                    string message = ex.InnerException?.Message ?? ex.Message;
+                    Notification.ShowMessage("Could not delete part: " + message);
+                    ExplorerCore.LogWarning("Could not delete designer part: " + ex);
+                }
+                return;
+            }
             GameObject.Destroy(this.Target);
             InspectorManager.ReleaseInspector(Owner.Parent);
         }

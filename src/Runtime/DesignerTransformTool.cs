@@ -27,6 +27,8 @@ namespace UnityExplorer.Runtime
         {
             internal List<HistoryPose> Before;
             internal List<HistoryPose> After;
+            internal Action UndoAction;
+            internal Action RedoAction;
         }
         private readonly List<HistoryChange> undoHistory = new();
         private readonly List<HistoryChange> redoHistory = new();
@@ -60,6 +62,7 @@ namespace UnityExplorer.Runtime
         private Text status;
         private string message;
         private bool updateErrorReported;
+        private bool replayingHistory;
         internal bool IsDragging => dragAxis >= 0;
         internal bool IsTyping => InputFieldFocused();
         internal Vector3 SelectedCenter => selected && selection != null ? selection.Center(selected) : preview.PreviewRoot.transform.position;
@@ -592,6 +595,56 @@ namespace UnityExplorer.Runtime
             redoHistory.Clear();
         }
 
+        internal bool TracksInspectorTarget(object target) => !replayingHistory && preview != null && preview.ContainsPrefabObject(target);
+
+        internal bool IsComponentRemoved(Component component) => preview != null && preview.IsRemovedComponent(component);
+
+        internal void DeleteInspectorComponent(Component component)
+        {
+            Action<bool> toggleView = preview.PrepareComponentRemoval(component);
+            preview.SetComponentRemoved(component, toggleView, true);
+            undoHistory.Add(new HistoryChange {
+                UndoAction = () => preview.SetComponentRemoved(component, toggleView, false),
+                RedoAction = () => preview.SetComponentRemoved(component, toggleView, true)
+            });
+            if (undoHistory.Count > HistoryLimit) undoHistory.RemoveAt(0);
+            redoHistory.Clear();
+            message = "Component removed";
+        }
+
+        internal void DeleteInspectorPart(GameObject target)
+        {
+            if (dragAxis >= 0) throw new InvalidOperationException("Finish moving the part first.");
+            DesignerAircraftPreview.DeletedPart part = preview.DeletePart(target);
+            selected = null;
+            RebuildSelection();
+            undoHistory.Add(new HistoryChange {
+                UndoAction = () => preview.RestorePart(part),
+                RedoAction = () => { preview.DetachPart(part); selected = null; RebuildSelection(); }
+            });
+            if (undoHistory.Count > HistoryLimit) undoHistory.RemoveAt(0);
+            redoHistory.Clear();
+            message = "Part removed";
+        }
+
+        internal void RecordInspectorChange(object target, object before, object after, Action<object> setter)
+        {
+            if (!TracksInspectorTarget(target) || Equals(before, after)) return;
+            Action<object> apply = value =>
+            {
+                if (target is UnityEngine.Object unityTarget && !unityTarget)
+                    throw new InvalidOperationException("The inspected object was destroyed.");
+                setter(value);
+                preview.RefreshPreviewTransform(target);
+                preview.MarkChanged();
+            };
+            preview.RefreshPreviewTransform(target);
+            preview.MarkChanged();
+            undoHistory.Add(new HistoryChange { UndoAction = () => apply(before), RedoAction = () => apply(after) });
+            if (undoHistory.Count > HistoryLimit) undoHistory.RemoveAt(0);
+            redoHistory.Clear();
+        }
+
         private void Undo() => ApplyHistory(undoHistory, redoHistory, true);
         private void Redo() => ApplyHistory(redoHistory, undoHistory, false);
 
@@ -600,6 +653,24 @@ namespace UnityExplorer.Runtime
             if (dragAxis >= 0 || InputFieldFocused()) return;
             if (source.Count == 0) { message = undo ? "Nothing to undo" : "Nothing to redo"; return; }
             HistoryChange change = source[source.Count - 1];
+            if (change.UndoAction != null)
+            {
+                try
+                {
+                    replayingHistory = true;
+                    if (undo) change.UndoAction(); else change.RedoAction();
+                    source.RemoveAt(source.Count - 1);
+                    destination.Add(change);
+                    message = undo ? "Undo" : "Redo";
+                }
+                catch (Exception ex)
+                {
+                    message = "History failed: " + (ex.InnerException?.Message ?? ex.Message);
+                    ExplorerCore.LogWarning("Could not apply Inspector history: " + ex);
+                }
+                finally { replayingHistory = false; }
+                return;
+            }
             List<HistoryPose> target = undo ? change.Before : change.After;
             foreach (HistoryPose pose in target)
                 if (!pose.Transform) { message = "History unavailable: an aircraft part was destroyed."; return; }

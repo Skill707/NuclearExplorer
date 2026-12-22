@@ -3,6 +3,7 @@ using UnityExplorer.CacheObject.Views;
 using UnityExplorer.UI.Panels;
 using UniverseLib.UI;
 using UniverseLib.UI.Widgets.ScrollView;
+using UnityExplorer.Runtime;
 
 namespace UnityExplorer.CacheObject.IValues
 {
@@ -138,7 +139,10 @@ namespace UnityExplorer.CacheObject.IValues
                     return;
                 }
 
-                RefIDictionary[key] = value;
+                IDictionary dictionary = RefIDictionary;
+                object historyTarget = CurrentOwner.DesignerTarget();
+                EncyclopediaDesignerMode.InspectorEdit(historyTarget, () => dictionary[key], v => dictionary[key] = v,
+                    () => dictionary[key] = value);
 
                 CacheKeyValuePair entry = cachedEntries[keyIndex];
                 entry.SetValueFromSource(value);

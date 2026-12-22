@@ -1,5 +1,6 @@
 ﻿using UniverseLib.UI;
 using UniverseLib.UI.Models;
+using UnityExplorer.Runtime;
 
 namespace UnityExplorer.UI.Widgets
 {
@@ -49,33 +50,27 @@ namespace UnityExplorer.UI.Widgets
 
         void OnTransformInputEndEdit(TransformType type, string input)
         {
+            Transform target = Target.transform;
+            if (!ParseUtility.TryParse(input, out Vector3 parsed, out _)) { Owner.UpdateTransformControlValues(true); return; }
+            Func<object> get;
+            Action<object> set;
             switch (type)
             {
                 case TransformType.Position:
-                    {
-                        if (ParseUtility.TryParse(input, out Vector3 val, out _))
-                            Target.transform.position = val;
-                    }
+                    get = () => target.position; set = v => target.position = (Vector3)v;
                     break;
                 case TransformType.LocalPosition:
-                    {
-                        if (ParseUtility.TryParse(input, out Vector3 val, out _))
-                            Target.transform.localPosition = val;
-                    }
+                    get = () => target.localPosition; set = v => target.localPosition = (Vector3)v;
                     break;
                 case TransformType.Rotation:
-                    {
-                        if (ParseUtility.TryParse(input, out Vector3 val, out _))
-                            Target.transform.localEulerAngles = val;
-                    }
+                    get = () => target.localEulerAngles; set = v => target.localEulerAngles = (Vector3)v;
                     break;
                 case TransformType.Scale:
-                    {
-                        if (ParseUtility.TryParse(input, out Vector3 val, out _))
-                            Target.transform.localScale = val;
-                    }
+                    get = () => target.localScale; set = v => target.localScale = (Vector3)v;
                     break;
+                default: return;
             }
+            EncyclopediaDesignerMode.InspectorEdit(target, get, set, () => set(parsed));
 
             Owner.UpdateTransformControlValues(true);
         }

@@ -3,6 +3,7 @@ using UnityExplorer.CacheObject.Views;
 using UnityExplorer.UI.Panels;
 using UniverseLib.UI;
 using UniverseLib.UI.Widgets.ScrollView;
+using UnityExplorer.Runtime;
 
 namespace UnityExplorer.CacheObject.IValues
 {
@@ -204,14 +205,14 @@ namespace UnityExplorer.CacheObject.IValues
         {
             try
             {
-                if (!IsWritableGenericIList)
-                {
-                    RefIList[index] = value;
-                }
-                else
-                {
-                    genericIndexer.SetValue(CurrentOwner.Value, value, new object[] { index });
-                }
+                IList list = RefIList;
+                object collection = CurrentOwner.Value;
+                PropertyInfo indexer = genericIndexer;
+                bool generic = IsWritableGenericIList;
+                object historyTarget = CurrentOwner.DesignerTarget();
+                Func<object> get = () => generic ? indexer.GetValue(collection, new object[] { index }) : list[index];
+                Action<object> set = v => { if (generic) indexer.SetValue(collection, v, new object[] { index }); else list[index] = v; };
+                EncyclopediaDesignerMode.InspectorEdit(historyTarget, get, set, () => set(value));
 
                 CacheListEntry entry = cachedEntries[index];
                 entry.SetValueFromSource(value);

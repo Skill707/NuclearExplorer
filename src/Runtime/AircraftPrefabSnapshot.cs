@@ -152,6 +152,8 @@ namespace UnityExplorer.Runtime
             {
                 Component component = list[i];
                 if (!component) throw new InvalidDataException("A prefab contains a missing component: " + transform.name);
+                if (EncyclopediaDesignerMode.Preview != null && ReferenceEquals(prefabs, EncyclopediaDesignerMode.Preview.Aircraft?.Prefabs)
+                    && EncyclopediaDesignerMode.Preview.IsRemovedComponent(component)) continue;
                 string componentId = id + ":component:" + i.ToString(CultureInfo.InvariantCulture);
                 var componentData = new XElement("component", new XAttribute("id", componentId),
                     new XAttribute("type", component.GetType().AssemblyQualifiedName));

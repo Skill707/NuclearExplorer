@@ -2,6 +2,7 @@
 using UnityExplorer.Inspectors;
 using UnityExplorer.UI.Widgets;
 using UniverseLib.UI.ObjectPool;
+using UnityExplorer.Runtime;
 
 namespace UnityExplorer.CacheObject
 {
@@ -81,8 +82,55 @@ namespace UnityExplorer.CacheObject
 
         public override void TrySetUserValue(object value)
         {
+            DesignerTransformTool tool = EncyclopediaDesignerMode.Tool;
+            object target = DeclaringInstance;
+            object historyTarget = DesignerTarget();
+            Action<object> setter = null;
+            Func<object> getter = null;
+            object before = null;
+            if (tool && historyTarget != null)
+            {
+                if (this is CacheField field)
+                {
+                    FieldInfo info = field.FieldInfo;
+                    getter = () => info.GetValue(target);
+                    setter = v => info.SetValue(target, v);
+                }
+                else if (this is CacheProperty property && property.PropertyInfo.CanRead)
+                {
+                    PropertyInfo info = property.PropertyInfo;
+                    object[] indices = HasArguments ? Evaluator?.TryParseArguments() : null;
+                    if (!HasArguments || indices != null)
+                    {
+                        getter = () => info.GetValue(target, indices);
+                        setter = v => info.SetValue(target, v, indices);
+                    }
+                }
+                if (getter != null)
+                {
+                    try { before = getter(); }
+                    catch (Exception ex) { ExplorerCore.LogWarning("Could not capture Inspector history: " + ex.Message); getter = null; }
+                }
+            }
             TrySetValue(value);
             Evaluate();
+            if (getter != null)
+            {
+                try
+                {
+                    Action<object> writeValue = setter;
+                    ICacheObjectController capturedOwner = Owner;
+                    CacheObjectBase parent = capturedOwner?.ParentCacheObject;
+                    object parentValue = capturedOwner?.Target;
+                    Action<object> restore = v =>
+                    {
+                        writeValue(v);
+                        if (parent != null) parent.SetUserValue(parentValue);
+                    };
+                    tool.RecordInspectorChange(historyTarget, before, getter(), restore);
+                }
+                catch (Exception ex) { ExplorerCore.LogWarning("Could not record Inspector history: " + ex.Message); }
+            }
         }
 
         protected override void SetValueState(CacheObjectCell cell, ValueStateArgs args)

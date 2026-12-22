@@ -19,6 +19,47 @@ namespace UnityExplorer.Runtime
         private float nextScan;
         private AircraftCatalog.Entry entry;
         private XElement savedPrefabSnapshot;
+        private readonly List<DeletedPart> deletedParts = new();
+        private GameObject deletedHolder;
+        private readonly Dictionary<Component, Action<bool>> removedComponents = new();
+
+        internal bool IsRemovedComponent(Component component) => component && removedComponents.ContainsKey(component);
+
+        internal Action<bool> PrepareComponentRemoval(Component component)
+        {
+            if (!component || component is Transform || !ContainsPrefabObject(component))
+                throw new InvalidOperationException("Select a removable component on an aircraft part.");
+            Action<bool> toggleView = null;
+            if (previewTransforms.TryGetValue(component.transform, out Transform target) && target)
+            {
+                Type type = component.GetType();
+                Component[] sourceComponents = component.gameObject.GetComponents(type);
+                int index = Array.IndexOf(sourceComponents, component);
+                Component[] viewComponents = target.gameObject.GetComponents(type);
+                Component view = index >= 0 && index < viewComponents.Length ? viewComponents[index] : null;
+                if (view is Renderer renderer) { bool enabled = renderer.enabled; toggleView = removed => renderer.enabled = removed ? false : enabled; }
+                else if (view is Collider collider) { bool enabled = collider.enabled; toggleView = removed => collider.enabled = removed ? false : enabled; }
+                else if (view is Light light) { bool enabled = light.enabled; toggleView = removed => light.enabled = removed ? false : enabled; }
+            }
+            return toggleView ?? (_ => { });
+        }
+
+        internal void SetComponentRemoved(Component component, Action<bool> toggleView, bool removed)
+        {
+            if (!component) throw new InvalidOperationException("The component is unavailable.");
+            if (removed) removedComponents[component] = toggleView; else removedComponents.Remove(component);
+            toggleView(removed);
+            MarkChanged();
+            foreach (var inspector in InspectorManager.Inspectors.OfType<UnityExplorer.Inspectors.GameObjectInspector>().ToArray())
+                if (inspector.Target == component.gameObject) inspector.UpdateComponents();
+        }
+
+        internal sealed class DeletedPart
+        {
+            internal Transform Prefab, Preview, PrefabParent, PreviewParent;
+            internal int PrefabIndex, PreviewIndex;
+            internal readonly List<KeyValuePair<Transform, Transform>> Mapping = new();
+        }
         private Vector3 initialRootPosition;
         private Quaternion initialRootRotation;
         private Vector3 initialRootScale;
@@ -66,6 +107,79 @@ namespace UnityExplorer.Runtime
         internal bool TryGetPreviewTransform(Transform prefab, out Transform preview)
             => previewTransforms.TryGetValue(prefab, out preview);
         internal IEnumerable<KeyValuePair<Transform, Transform>> MappedTransforms => prefabTransforms;
+
+        internal bool ContainsPrefabObject(object value)
+        {
+            GameObject obj = value is GameObject go ? go : value is Component component && component ? component.gameObject : null;
+            if (!obj || !PrefabRoot) return false;
+            for (Transform node = obj.transform; node; node = node.parent)
+                if (node == PrefabRoot.transform) return true;
+            return false;
+        }
+
+        internal void RefreshPreviewTransform(object value)
+        {
+            Transform prefab = value is Transform transform ? transform : value is GameObject obj && obj ? obj.transform : null;
+            if (!prefab || !previewTransforms.TryGetValue(prefab, out Transform target) || !target) return;
+            if (target == PreviewRoot.transform)
+            {
+                target.position = initialRootPosition + initialRootRotation * (prefab.localPosition - initialPrefabPosition);
+                target.rotation = initialRootRotation * (Quaternion.Inverse(initialPrefabRotation) * prefab.localRotation);
+                target.localScale = new Vector3(ScaleRoot(initialRootScale.x, initialPrefabScale.x, prefab.localScale.x),
+                    ScaleRoot(initialRootScale.y, initialPrefabScale.y, prefab.localScale.y),
+                    ScaleRoot(initialRootScale.z, initialPrefabScale.z, prefab.localScale.z));
+            }
+            else
+            {
+                target.localPosition = prefab.localPosition;
+                target.localRotation = prefab.localRotation;
+                target.localScale = prefab.localScale;
+            }
+            lastTransforms[target] = Capture(target);
+        }
+
+        internal void MarkChanged() => HasUnsavedChanges = true;
+
+        internal DeletedPart DeletePart(GameObject obj)
+        {
+            if (!obj || obj == PrefabRoot || !previewTransforms.TryGetValue(obj.transform, out Transform view) || !view)
+                throw new InvalidOperationException("Select a removable aircraft part.");
+            var part = new DeletedPart { Prefab = obj.transform, Preview = view, PrefabParent = obj.transform.parent,
+                PreviewParent = view.parent, PrefabIndex = obj.transform.GetSiblingIndex(), PreviewIndex = view.GetSiblingIndex() };
+            foreach (var pair in prefabTransforms)
+                for (Transform node = pair.Value; node; node = node.parent)
+                    if (node == part.Prefab) { part.Mapping.Add(pair); break; }
+            if (!deletedHolder)
+            {
+                deletedHolder = new GameObject("NuclearExplorer_DesignerDeletedParts");
+                deletedHolder.SetActive(false);
+            }
+            DetachPart(part);
+            return part;
+        }
+
+        internal void DetachPart(DeletedPart part)
+        {
+            if (!part.Prefab || !part.Preview || !deletedHolder) throw new InvalidOperationException("The removed part is unavailable.");
+            foreach (var pair in part.Mapping) { prefabTransforms.Remove(pair.Key); previewTransforms.Remove(pair.Value); }
+            part.Prefab.SetParent(deletedHolder.transform, false);
+            part.Preview.SetParent(deletedHolder.transform, false);
+            if (!deletedParts.Contains(part)) deletedParts.Add(part);
+            MarkChanged();
+        }
+
+        internal void RestorePart(DeletedPart part)
+        {
+            if (!part.Prefab || !part.Preview || !part.PrefabParent || !part.PreviewParent)
+                throw new InvalidOperationException("The removed part or its parent is unavailable.");
+            part.Prefab.SetParent(part.PrefabParent, false);
+            part.Prefab.SetSiblingIndex(part.PrefabIndex);
+            part.Preview.SetParent(part.PreviewParent, false);
+            part.Preview.SetSiblingIndex(part.PreviewIndex);
+            foreach (var pair in part.Mapping) { prefabTransforms.Add(pair.Key, pair.Value); previewTransforms.Add(pair.Value, pair.Key); }
+            deletedParts.Remove(part);
+            MarkChanged();
+        }
 
         internal Vector3 LocalPosition(Transform target) => target == PreviewRoot.transform
             ? initialPrefabPosition + Quaternion.Inverse(initialRootRotation) * (target.position - initialRootPosition)
@@ -134,6 +248,7 @@ namespace UnityExplorer.Runtime
 
         internal void Destroy()
         {
+            if (deletedHolder) { UnityEngine.Object.Destroy(deletedHolder); deletedHolder = null; }
             if (PreviewRoot)
             {
                 PreviewRoot.SetActive(false);
@@ -267,6 +382,8 @@ namespace UnityExplorer.Runtime
         internal void DiscardChanges()
         {
             if (entry == null || savedPrefabSnapshot == null) return;
+            for (int i = deletedParts.Count - 1; i >= 0; i--) RestorePart(deletedParts[i]);
+            removedComponents.Clear();
             AircraftPrefabSnapshot.Read(savedPrefabSnapshot, entry.Prefabs, entry.Parameters, entry.Definition, true);
             HasUnsavedChanges = false;
         }

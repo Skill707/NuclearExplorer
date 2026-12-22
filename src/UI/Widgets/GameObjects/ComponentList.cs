@@ -1,5 +1,7 @@
 ﻿using UnityExplorer.Inspectors;
 using UniverseLib.UI.Widgets.ButtonList;
+using UnityExplorer.Runtime;
+using UniverseLib.UI;
 using UniverseLib.UI.Widgets.ScrollView;
 
 namespace UnityExplorer.UI.Widgets
@@ -22,7 +24,8 @@ namespace UnityExplorer.UI.Widgets
             ScrollPool.Refresh(true, true);
         }
 
-        private bool CheckShouldDisplay(Component _, string __) => true;
+        private bool CheckShouldDisplay(Component component, string __)
+            => !EncyclopediaDesignerMode.Tool || !EncyclopediaDesignerMode.Tool.IsComponentRemoved(component);
 
         public override void OnCellBorrowed(ComponentCell cell)
         {
@@ -57,7 +60,8 @@ namespace UnityExplorer.UI.Widgets
                 Component comp = entries[index];
 
                 if (comp.TryCast<Behaviour>() is Behaviour behaviour)
-                    behaviour.enabled = value;
+                    EncyclopediaDesignerMode.InspectorEdit(behaviour, () => behaviour.enabled,
+                        v => behaviour.enabled = (bool)v, () => behaviour.enabled = value);
             }
             catch (Exception ex)
             {
@@ -72,6 +76,14 @@ namespace UnityExplorer.UI.Widgets
                 List<Component> entries = GetEntries();
                 Component comp = entries[index];
 
+                if (EncyclopediaDesignerMode.Tool && EncyclopediaDesignerMode.Tool.TracksInspectorTarget(comp))
+                {
+                    EncyclopediaDesignerMode.Tool.DeleteInspectorComponent(comp);
+                    Parent.UpdateComponents();
+                    RefreshData();
+                    ScrollPool.Refresh(true, true);
+                    return;
+                }
                 GameObject.DestroyImmediate(comp);
 
                 Parent.UpdateComponents();

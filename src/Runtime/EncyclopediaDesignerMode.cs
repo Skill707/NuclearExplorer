@@ -27,6 +27,16 @@ namespace UnityExplorer.Runtime
         private static DesignerPanel panel;
         private static bool menuWasOpen;
         internal static DesignerAircraftPreview Preview { get; private set; }
+        internal static DesignerTransformTool Tool => active && tool ? tool : null;
+
+        internal static void InspectorEdit(object target, Func<object> getter, Action<object> setter, Action edit)
+        {
+            DesignerTransformTool current = Tool;
+            if (!current || !current.TracksInspectorTarget(target)) { edit(); return; }
+            object before = getter();
+            edit();
+            current.RecordInspectorChange(target, before, getter(), setter);
+        }
 
         internal static void Enter(Component browser, AircraftCatalog.Entry aircraft)
         {

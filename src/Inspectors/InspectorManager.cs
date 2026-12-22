@@ -25,7 +25,10 @@ namespace UnityExplorer
             obj = obj.TryCast();
 
             if (TryFocusActiveInspector(obj))
+            {
+                if (parent != null && ActiveInspector is ReflectionInspector existing) existing.HistoryParentCacheObject = parent;
                 return;
+            }
 
             if (obj.TryCast<GameObject>() != null)
                 CreateInspector<GameObjectInspector>(obj);
@@ -103,6 +106,8 @@ namespace UnityExplorer
             T inspector = Pool<T>.Borrow();
             Inspectors.Add(inspector);
             inspector.Target = target;
+            if (inspector is ReflectionInspector historyInspector)
+                historyInspector.HistoryParentCacheObject = parent;
 
             if (parent != null && parent.CanWrite)
             {

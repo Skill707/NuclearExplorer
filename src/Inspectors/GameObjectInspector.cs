@@ -139,8 +139,9 @@ namespace UnityExplorer.Inspectors
             }
 
             // Check if we actually need to refresh the component cells or not.
-            IEnumerable<Component> comps = Target.GetComponents<Component>();
-            IEnumerable<Behaviour> behaviours = Target.GetComponents<Behaviour>();
+            var designer = UnityExplorer.Runtime.EncyclopediaDesignerMode.Tool;
+            IEnumerable<Component> comps = Target.GetComponents<Component>().Where(comp => !designer || !designer.IsComponentRemoved(comp));
+            IEnumerable<Behaviour> behaviours = Target.GetComponents<Behaviour>().Where(comp => !designer || !designer.IsComponentRemoved(comp));
 
             bool needRefresh = false;
 

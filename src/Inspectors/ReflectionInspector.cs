@@ -30,6 +30,7 @@ namespace UnityExplorer.Inspectors
     public class ReflectionInspector : InspectorBase, ICellPoolDataSource<CacheMemberCell>, ICacheObjectController
     {
         public CacheObjectBase ParentCacheObject { get; set; }
+        internal CacheObjectBase HistoryParentCacheObject { get; set; }
         public bool StaticOnly { get; internal set; }
         public bool CanWrite => true;
 
@@ -106,6 +107,8 @@ namespace UnityExplorer.Inspectors
 
         public override void OnReturnToPool()
         {
+            ParentCacheObject = null;
+            HistoryParentCacheObject = null;
             foreach (CacheMember member in members)
             {
                 member.UnlinkFromView();

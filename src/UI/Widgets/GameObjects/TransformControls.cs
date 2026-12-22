@@ -1,5 +1,6 @@
 ﻿using UniverseLib.Input;
 using UniverseLib.UI;
+using UnityExplorer.Runtime;
 
 namespace UnityExplorer.UI.Widgets
 {
@@ -72,18 +73,22 @@ namespace UnityExplorer.UI.Widgets
                     vector.z += value; break;
             }
 
-            // set vector back to transform
+            Vector3 updated = vector;
+            Func<object> getter;
+            Action<object> setter;
             switch (parent.Type)
             {
                 case TransformType.Position:
-                    transform.position = vector; break;
+                    getter = () => transform.position; setter = v => transform.position = (Vector3)v; break;
                 case TransformType.LocalPosition:
-                    transform.localPosition = vector; break;
+                    getter = () => transform.localPosition; setter = v => transform.localPosition = (Vector3)v; break;
                 case TransformType.Rotation:
-                    transform.localEulerAngles = vector; break;
+                    getter = () => transform.localEulerAngles; setter = v => transform.localEulerAngles = (Vector3)v; break;
                 case TransformType.Scale:
-                    transform.localScale = vector; break;
+                    getter = () => transform.localScale; setter = v => transform.localScale = (Vector3)v; break;
+                default: return;
             }
+            EncyclopediaDesignerMode.InspectorEdit(transform, getter, setter, () => setter(updated));
 
             UpdateTransformControlValues(false);
         }
