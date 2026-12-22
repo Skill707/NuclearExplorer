@@ -399,6 +399,19 @@ namespace UnityExplorer.Runtime
             selection = selected ? DesignerSelectionGroup.Create(preview, selected, connected) : null;
         }
 
+        internal bool CanSelectInspectorTarget(object target)
+            => preview != null && preview.TryGetInspectorPreviewTransform(target, out _);
+
+        internal void SelectInspectorTarget(object target)
+        {
+            if (dragAxis >= 0 || preview == null || !preview.TryGetInspectorPreviewTransform(target, out Transform view)) return;
+            pendingMeshPick = false;
+            lastMeshPickValid = false;
+            selected = view;
+            RebuildSelection();
+            message = null;
+        }
+
         private void DrawGizmos()
         {
             Camera camera = Camera.main;

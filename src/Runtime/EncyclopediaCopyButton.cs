@@ -84,22 +84,17 @@ namespace UnityExplorer.Runtime
                     UnityEngine.Object.Destroy(inspectPrefabButton.Component.gameObject);
                 if (editButton != null && editButton.Component)
                     UnityEngine.Object.Destroy(editButton.Component.gameObject);
-                copyButton = CreateCardButton(titleParent, "NuclearExplorer_CreateAircraftCopy", "Copy", -160f, 56f,
+                // Keep all actions above the card, clear of its title and navigation arrows.
+                copyButton = CreateCardButton(titleParent, "NuclearExplorer_CreateAircraftCopy", "Copy", -297f, 70f,
                     new Color(0.22f, 0.3f, 0.28f, 0.95f));
-                inspectDefinitionButton = CreateCardButton(titleParent, "NuclearExplorer_InspectDefinition", "Inspect D", -104f, 54f,
+                inspectDefinitionButton = CreateCardButton(titleParent, "NuclearExplorer_InspectDefinition", "Inspect D", -208f, 85f,
                     new Color(0.25f, 0.25f, 0.25f, 0.95f));
-                inspectParametersButton = CreateCardButton(titleParent, "NuclearExplorer_InspectParameters", "Inspect P", -42f, 60f,
+                inspectParametersButton = CreateCardButton(titleParent, "NuclearExplorer_InspectParameters", "Inspect P", -119f, 85f,
                     new Color(0.25f, 0.25f, 0.25f, 0.95f));
-                inspectPrefabButton = CreateCardButton(titleParent, "NuclearExplorer_InspectPrefab", "Inspect Prefab", -42f, 86f,
+                inspectPrefabButton = CreateCardButton(titleParent, "NuclearExplorer_InspectPrefab", "Inspect Prefab", -10f, 105f,
                     new Color(0.25f, 0.25f, 0.25f, 0.95f));
-                // Place the extra button above the card so it does not overlap the title or description.
-                ((RectTransform)inspectPrefabButton.Component.transform).anchoredPosition = new Vector2(-42f, 26f);
-                editButton = CreateCardButton(titleParent, "NuclearExplorer_DesignerEdit", "Edit", 0f, 84f,
+                editButton = CreateCardButton(titleParent, "NuclearExplorer_DesignerEdit", "Edit", -371f, 70f,
                     new Color(0.25f, 0.25f, 0.25f, 0.95f));
-                var editRect = (RectTransform)editButton.Component.transform;
-                editRect.anchorMin = editRect.anchorMax = new Vector2(0f, 1f);
-                editRect.pivot = new Vector2(0f, 1f);
-                editRect.anchoredPosition = new Vector2(32f, -2f);
                 copyButton.OnClick += CreateCopy;
                 inspectDefinitionButton.OnClick += () => InspectAircraft(false);
                 inspectParametersButton.OnClick += () => InspectAircraft(true);
@@ -170,9 +165,9 @@ namespace UnityExplorer.Runtime
             var rect = (RectTransform)button.Component.transform;
             rect.anchorMin = rect.anchorMax = new Vector2(1f, 1f);
             rect.pivot = new Vector2(1f, 1f);
-            rect.anchoredPosition = new Vector2(rightOffset, -2f);
+            rect.anchoredPosition = new Vector2(rightOffset, 26f);
             rect.sizeDelta = new Vector2(width, 26f);
-            button.ButtonText.fontSize = 10;
+            button.ButtonText.fontSize = 12;
             button.ButtonText.raycastTarget = false;
             return button;
         }

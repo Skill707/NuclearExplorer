@@ -21,6 +21,7 @@ namespace UnityExplorer.UI.Panels
         public Dropdown MouseInspectDropdown;
         public GameObject ContentHolder;
         public RectTransform ContentRect;
+        private UniverseLib.UI.Models.ButtonRef designerSelectButton;
 
         public static float CurrentPanelWidth => Instance.Rect.rect.width;
         public static float CurrentPanelHeight => Instance.Rect.rect.height;
@@ -32,6 +33,15 @@ namespace UnityExplorer.UI.Panels
 
         public override void Update()
         {
+            var designer = UnityExplorer.Runtime.EncyclopediaDesignerMode.Tool;
+            object target = InspectorManager.ActiveInspector?.Target;
+            bool canSelect = designer && designer.CanSelectInspectorTarget(target);
+            if (designerSelectButton != null && designerSelectButton.Component)
+            {
+                if (designerSelectButton.Component.gameObject.activeSelf != canSelect)
+                    designerSelectButton.Component.gameObject.SetActive(canSelect);
+                designerSelectButton.Component.interactable = canSelect && !designer.IsDragging;
+            }
             if ((InputManager.GetKey(KeyCode.LeftControl) || InputManager.GetKey(KeyCode.RightControl)) &&
                 InputManager.GetKeyDown(KeyCode.W) && InspectorManager.ActiveInspector != null)
             {
@@ -69,6 +79,17 @@ namespace UnityExplorer.UI.Panels
             UIFactory.SetLayoutElement(closeAllBtn.Component.gameObject, minHeight: 25, minWidth: 80);
             closeAllBtn.Component.transform.SetSiblingIndex(closeAllBtn.Component.transform.GetSiblingIndex() - 1);
             closeAllBtn.OnClick += InspectorManager.CloseAllTabs;
+
+            designerSelectButton = UIFactory.CreateButton(closeHolder.gameObject, "DesignerSelect", "Select",
+                new Color(0.2f, 0.4f, 0.3f));
+            UIFactory.SetLayoutElement(designerSelectButton.Component.gameObject, minHeight: 25, minWidth: 60);
+            designerSelectButton.Component.transform.SetSiblingIndex(1);
+            designerSelectButton.Component.gameObject.SetActive(false);
+            designerSelectButton.OnClick += () =>
+            {
+                var tool = UnityExplorer.Runtime.EncyclopediaDesignerMode.Tool;
+                if (tool) tool.SelectInspectorTarget(InspectorManager.ActiveInspector?.Target);
+            };
 
             // this.UIRoot.GetComponent<Mask>().enabled = false;
 

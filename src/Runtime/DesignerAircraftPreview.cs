@@ -109,6 +109,23 @@ namespace UnityExplorer.Runtime
             => previewTransforms.TryGetValue(prefab, out preview);
         internal IEnumerable<KeyValuePair<Transform, Transform>> MappedTransforms => prefabTransforms;
 
+        internal bool TryGetInspectorPreviewTransform(object value, out Transform view)
+        {
+            view = null;
+            if (value != null && inspectorOwners.TryGetValue(value, out Component owner)) value = owner;
+            GameObject obj = value is GameObject go ? go : value is Component component && component ? component.gameObject : null;
+            if (!obj || !PrefabRoot || !PreviewRoot) return false;
+            Transform target = obj.transform;
+            if (ContainsPrefabObject(obj))
+                return previewTransforms.TryGetValue(target, out view) && view && view.IsChildOf(PreviewRoot.transform);
+            if (target == PreviewRoot.transform || target.IsChildOf(PreviewRoot.transform))
+            {
+                view = target;
+                return prefabTransforms.ContainsKey(target);
+            }
+            return false;
+        }
+
         internal bool ContainsPrefabObject(object value)
         {
             if (value != null && inspectorOwners.TryGetValue(value, out Component owner)) value = owner;
