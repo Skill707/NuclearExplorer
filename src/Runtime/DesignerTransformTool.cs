@@ -23,6 +23,7 @@ namespace UnityExplorer.Runtime
         private DesignerSelectionGroup selection;
         private DesignerSelectionGroup dragSelection;
         private int dragAxis = -1;
+        private int hoverAxis = -1;
         private Vector2 dragMouse;
         private Vector2 dragScreenDirection;
         private Vector3 dragWorldAxis;
@@ -42,6 +43,9 @@ namespace UnityExplorer.Runtime
         private Text status;
         private string message;
         private bool updateErrorReported;
+        internal bool IsDragging => dragAxis >= 0;
+        internal bool IsTyping => InputFieldFocused();
+        internal Vector3 SelectedCenter => selected && selection != null ? selection.Center(selected) : preview.PreviewRoot.transform.position;
 
         internal void Initialize(DesignerAircraftPreview owner, GameObject overlay)
         {
@@ -61,6 +65,13 @@ namespace UnityExplorer.Runtime
                 updateErrorReported = false;
                 if (!InputFieldFocused())
                 {
+                    if (dragAxis >= 0 && InputManager.GetKeyDown(KeyCode.Escape))
+                    {
+                        dragSelection.Restore();
+                        preview.SyncTransforms();
+                        dragAxis = -1;
+                        message = "Transform cancelled";
+                    }
                     if (InputManager.GetKeyDown(KeyCode.Alpha1)) SetMode(0);
                     if (InputManager.GetKeyDown(KeyCode.Alpha2)) SetMode(1);
                     if (InputManager.GetKeyDown(KeyCode.Alpha3)) SetMode(2);
@@ -95,6 +106,8 @@ namespace UnityExplorer.Runtime
                 else dragAxis = -1;
                 return;
             }
+            hoverAxis = -1;
+            if (selected && !PointerOverUI() && TryHitAxis(camera, mouse, out int hovered, out _, out _)) hoverAxis = hovered;
             if (!InputManager.GetMouseButtonDown(0) || PointerOverUI()) return;
             if (selected && TryHitAxis(camera, mouse, out int axis, out Vector2 direction, out float pixelLength))
             {
@@ -127,15 +140,23 @@ namespace UnityExplorer.Runtime
         {
             if (!selected) { dragAxis = -1; return; }
             float pixels = Vector2.Dot(mouse - dragMouse, dragScreenDirection);
-            if (mode == Mode.Translate) dragSelection.Translate(dragWorldAxis * (pixels * dragUnitsPerPixel));
+            bool snap = InputManager.GetKey(KeyCode.LeftControl) || InputManager.GetKey(KeyCode.RightControl);
+            if (mode == Mode.Translate)
+            {
+                float distance = pixels * dragUnitsPerPixel;
+                if (snap) distance = Mathf.Round(distance / 0.1f) * 0.1f;
+                dragSelection.Translate(dragWorldAxis * distance);
+            }
             else if (mode == Mode.Rotate)
             {
                 float degrees = pixels / dragRingRadius * Mathf.Rad2Deg;
+                if (snap) degrees = Mathf.Round(degrees / 15f) * 15f;
                 dragSelection.Rotate(Quaternion.AngleAxis(degrees, dragWorldAxis), dragPivot);
             }
             else
             {
                 float factor = Mathf.Max(0.001f, 1f + pixels * dragUnitsPerPixel / Mathf.Max(0.0001f, dragGizmoSize));
+                if (snap) factor = Mathf.Max(0.001f, Mathf.Round(factor * 10f) / 10f);
                 Vector3 scale = Vector3.one;
                 if (dragAxis == 0) scale.x = factor;
                 else if (dragAxis == 1) scale.y = factor;
@@ -240,7 +261,9 @@ namespace UnityExplorer.Runtime
             for (int axis = 0; axis < 3; axis++)
             {
                 LineRenderer line = lines[axis];
-                SetLineWidth(line, size * 0.012f);
+                bool highlighted = axis == (dragAxis >= 0 ? dragAxis : hoverAxis);
+                SetLineColor(line, highlighted ? Color.yellow : Colors[axis]);
+                SetLineWidth(line, size * (highlighted ? 0.022f : 0.014f));
                 if (mode == Mode.Rotate)
                 {
                     SetLineCount(line, RingSegments + 1);
@@ -250,14 +273,34 @@ namespace UnityExplorer.Runtime
                 {
                     Vector3 direction = orientation * Axes[axis];
                     Vector3 side = orientation * Axes[(axis + 1) % 3];
+                    Vector3 otherSide = orientation * Axes[(axis + 2) % 3];
                     Vector3 tip = center + direction * size;
-                    float head = mode == Mode.Scale ? 0.07f : 0.12f;
-                    SetLineCount(line, 5);
+                    float head = size * (mode == Mode.Scale ? 0.07f : 0.13f);
                     line.SetPosition(0, center);
-                    line.SetPosition(1, tip);
-                    line.SetPosition(2, tip - direction * size * head + side * size * head * 0.5f);
-                    line.SetPosition(3, tip);
-                    line.SetPosition(4, tip - direction * size * head - side * size * head * 0.5f);
+                    if (mode == Mode.Scale)
+                    {
+                        SetLineCount(line, 7);
+                        Vector3 p = tip - direction * head;
+                        line.SetPosition(1, p + side * head + otherSide * head);
+                        line.SetPosition(2, p - side * head + otherSide * head);
+                        line.SetPosition(3, p - side * head - otherSide * head);
+                        line.SetPosition(4, p + side * head - otherSide * head);
+                        line.SetPosition(5, p + side * head + otherSide * head);
+                        line.SetPosition(6, tip);
+                    }
+                    else
+                    {
+                        SetLineCount(line, 10);
+                        line.SetPosition(1, tip);
+                        line.SetPosition(2, tip - direction * head + side * head * 0.5f);
+                        line.SetPosition(3, tip);
+                        line.SetPosition(4, tip - direction * head - side * head * 0.5f);
+                        line.SetPosition(5, tip);
+                        line.SetPosition(6, tip - direction * head + otherSide * head * 0.5f);
+                        line.SetPosition(7, tip);
+                        line.SetPosition(8, tip - direction * head - otherSide * head * 0.5f);
+                        line.SetPosition(9, tip);
+                    }
                 }
             }
         }
@@ -515,8 +558,10 @@ namespace UnityExplorer.Runtime
         {
             if (!EventSystem.current || !EventSystem.current.currentSelectedGameObject) return false;
             GameObject obj = EventSystem.current.currentSelectedGameObject;
-            if (obj.GetComponent<InputField>()) return true;
-            return obj.GetComponents<Component>().Any(component => component && component.GetType().FullName == "TMPro.TMP_InputField");
+            InputField input = obj.GetComponent<InputField>();
+            if (input) return input.isFocused;
+            Component tmp = obj.GetComponents<Component>().FirstOrDefault(component => component && component.GetType().FullName == "TMPro.TMP_InputField");
+            return tmp && (bool)(tmp.GetType().GetProperty("isFocused")?.GetValue(tmp, null) ?? false);
         }
 
         private void OnDestroy()

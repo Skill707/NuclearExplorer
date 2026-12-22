@@ -20,6 +20,7 @@ namespace UnityExplorer.Runtime
         private static GameObject overlay;
         private static bool active;
         private static DesignerTransformTool tool;
+        private static DesignerCamera designerCamera;
         internal static DesignerAircraftPreview Preview { get; private set; }
 
         internal static void Enter(Component browser, AircraftCatalog.Entry aircraft)
@@ -52,6 +53,8 @@ namespace UnityExplorer.Runtime
         internal static void Exit()
         {
             active = false;
+            if (designerCamera) designerCamera.Release();
+            designerCamera = null;
             tool = null;
             Preview?.Destroy();
             Preview = null;
@@ -77,7 +80,6 @@ namespace UnityExplorer.Runtime
             {
                 try { Preview.SyncTransforms(); }
                 catch (Exception ex) { ExplorerCore.LogError("Could not synchronize designer transforms: " + ex); return; }
-                if (Preview.HasUnsavedChanges && tool != null && !tool.Save()) return;
             }
             Exit();
             try { RefreshEncyclopedia(browser, aircraft); }
@@ -157,6 +159,8 @@ namespace UnityExplorer.Runtime
                 exit.OnClick += RequestExit;
                 tool = root.AddComponent<DesignerTransformTool>();
                 tool.Initialize(Preview, root);
+                designerCamera = root.AddComponent<DesignerCamera>();
+                designerCamera.Initialize(Preview, tool);
                 return root;
             }
             catch { UnityEngine.Object.Destroy(root); throw; }
