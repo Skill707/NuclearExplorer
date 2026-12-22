@@ -1,5 +1,6 @@
 using UnityEngine.EventSystems;
 using System.Globalization;
+using System.Collections;
 using UnityExplorer.Inspectors;
 using UnityExplorer.UI;
 using UniverseLib.Input;
@@ -64,8 +65,8 @@ namespace UnityExplorer.Runtime
         private ButtonRef spaceButton;
         private ButtonRef pivotButton;
         private ButtonRef selectionButton;
-        private readonly ButtonRef[] aeroButtons = new ButtonRef[3];
-        private bool showMass, showLift, showAreas;
+        private readonly ButtonRef[] aeroButtons = new ButtonRef[4];
+        private bool showMass, showLift, showAreas, showJoints;
         private GameObject aeroOverlay;
         private GameObject aeroLineRoot;
         private readonly List<LineRenderer> aeroLines = new();
@@ -80,6 +81,17 @@ namespace UnityExplorer.Runtime
         private Component nextPlanformPart;
         private Type unitPartType, aeroPartType;
         private FieldInfo massField, massCenterField, wingAreaField, liftCenterField, liftNormalField;
+        private FieldInfo jointsField, connectedPartField, jointAnchorField;
+        private GameObject jointLegend;
+        private sealed class VisualTarget
+        {
+            internal Image Image;
+            internal Component Part;
+            internal Transform View;
+            internal object Joint;
+        }
+        private readonly List<VisualTarget> aeroTargets = new();
+        private readonly List<VisualTarget> jointTargets = new();
         private Text status;
         private string message;
         private bool updateErrorReported;
@@ -456,6 +468,7 @@ namespace UnityExplorer.Runtime
             if (!aeroOverlay)
             {
                 aeroOverlay = UIFactory.CreateUIObject("DesignerMarkers", UIManager.UIRoot);
+                aeroOverlay.transform.SetAsFirstSibling();
                 var overlay = (RectTransform)aeroOverlay.transform;
                 overlay.anchorMin = Vector2.zero; overlay.anchorMax = Vector2.one;
                 overlay.offsetMin = Vector2.zero; overlay.offsetMax = Vector2.zero;
@@ -516,7 +529,7 @@ namespace UnityExplorer.Runtime
         private void CreateUI(GameObject overlay)
         {
             GameObject toolbar = UIFactory.CreateUIObject("DesignerTools", overlay);
-            UIFactory.SetLayoutElement(toolbar, minWidth: 610, minHeight: 212, flexibleWidth: 9999, flexibleHeight: 9999);
+            UIFactory.SetLayoutElement(toolbar, minWidth: 610, minHeight: 232, flexibleWidth: 9999, flexibleHeight: 9999);
             Image background = toolbar.AddComponent<Image>();
             background.color = new Color(0.06f, 0.06f, 0.06f, 1f);
             string[] labels = { "Translate [1]", "Rotate [2]", "Scale [3]" };
@@ -582,7 +595,7 @@ namespace UnityExplorer.Runtime
                     valueInputs[row, axis] = input;
                 }
             }
-            string[] aeroNames = { "CoM", "CoL (estimate)", "AeroPart areas" };
+            string[] aeroNames = { "CoM", "CoL (estimate)", "AeroPart areas", "Joints" };
             for (int i = 0; i < aeroNames.Length; i++)
             {
                 int index = i;
@@ -592,9 +605,19 @@ namespace UnityExplorer.Runtime
                 aeroButtons[i] = button;
             }
             UpdateAeroButtons();
+            jointLegend = UIFactory.CreateUIObject("JointLegend", toolbar);
+            PositionRect((RectTransform)jointLegend.transform, 8f, -177f, 594f, 18f);
+            Text parentLegend = UIFactory.CreateLabel(jointLegend, "Parent", "Parent →", TextAnchor.MiddleLeft, new Color(0.35f, 1f, 0.45f), true, 11);
+            PositionRect((RectTransform)parentLegend.transform, 0f, 0f, 70f, 18f);
+            Text childLegend = UIFactory.CreateLabel(jointLegend, "Child", "Child", TextAnchor.MiddleLeft, new Color(1f, 0.65f, 0.15f), true, 11);
+            PositionRect((RectTransform)childLegend.transform, 75f, 0f, 55f, 18f);
+            Text jointLabel = UIFactory.CreateLabel(jointLegend, "Joint", "● Joint (click)  ·  grey: direction unknown", TextAnchor.MiddleLeft, new Color(0.85f, 0.55f, 1f), true, 11);
+            PositionRect((RectTransform)jointLabel.transform, 138f, 0f, 330f, 18f);
+            parentLegend.raycastTarget = childLegend.raycastTarget = jointLabel.raycastTarget = false;
+            jointLegend.SetActive(false);
             status = UIFactory.CreateLabel(toolbar, "DesignerStatus", "Click an aircraft part", TextAnchor.MiddleLeft, Color.white, true, 12);
             var statusRect = (RectTransform)status.transform;
-            PositionRect(statusRect, 8f, -179f, 594f, 26f);
+            PositionRect(statusRect, 8f, -198f, 594f, 26f);
             status.raycastTarget = false;
         }
 
@@ -637,16 +660,20 @@ namespace UnityExplorer.Runtime
         {
             if (index == 0) showMass = !showMass;
             else if (index == 1) showLift = !showLift;
-            else showAreas = !showAreas;
+            else if (index == 2) showAreas = !showAreas;
+            else showJoints = !showJoints;
             UpdateAeroButtons();
             if (!showMass) HideMarker(massMarker);
             if (!showLift) HideMarker(liftMarker);
-            if (!showLift && !showAreas && aeroLineRoot) aeroLineRoot.SetActive(false);
+            if (!showAreas) HideVisualTargets(aeroTargets, 0);
+            if (!showJoints) HideVisualTargets(jointTargets, 0);
+            if (jointLegend) jointLegend.SetActive(showJoints);
+            if (!showLift && !showAreas && !showJoints && aeroLineRoot) aeroLineRoot.SetActive(false);
         }
 
         private void UpdateAeroButtons()
         {
-            bool[] values = { showMass, showLift, showAreas };
+            bool[] values = { showMass, showLift, showAreas, showJoints };
             for (int i = 0; i < aeroButtons.Length; i++)
                 if (aeroButtons[i] != null)
                     RuntimeHelper.SetColorBlock(aeroButtons[i].Component,
@@ -671,12 +698,25 @@ namespace UnityExplorer.Runtime
             }
         }
 
+        private void EnsureJointMetadata()
+        {
+            if (jointsField != null && connectedPartField != null && jointAnchorField != null) return;
+            Type jointType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("PartJoint", false)).FirstOrDefault(t => t != null);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            jointsField = aeroPartType?.GetField("joints", flags);
+            connectedPartField = jointType?.GetField("connectedPart", flags);
+            jointAnchorField = jointType?.GetField("anchor", flags);
+            if (jointsField == null || connectedPartField == null || jointAnchorField == null)
+                throw new InvalidOperationException("AeroPart joint fields are unavailable.");
+        }
+
         private void UpdateAeroOverlay()
         {
-            if (!showMass && !showLift && !showAreas) return;
+            if (!showMass && !showLift && !showAreas && !showJoints) return;
             Camera camera = Camera.main;
             if (!camera || !UIManager.UIRootRect) return;
             EnsureAeroMetadata();
+            if (showJoints) EnsureJointMetadata();
             nextPlanformPart = null;
             float earliestPlanform = float.PositiveInfinity;
             if (showAreas)
@@ -686,7 +726,7 @@ namespace UnityExplorer.Runtime
                     { nextPlanformPart = candidate.Key; earliestPlanform = candidate.Value.NextUpdate; }
             Vector3 massSum = Vector3.zero, liftSum = Vector3.zero;
             float totalMass = 0f, totalArea = 0f;
-            int usedLines = 0;
+            int usedLines = 0, usedAeroTargets = 0, usedJointTargets = 0;
             foreach (var pair in preview.MappedTransforms)
             {
                 Transform view = pair.Key, prefab = pair.Value;
@@ -710,6 +750,9 @@ namespace UnityExplorer.Runtime
                         if (!float.IsNaN(area) && !float.IsInfinity(area) && TryPreviewPoint(normal, view, offset, out Vector3 point))
                         {
                             if (area > 0f) { liftSum += point * area; totalArea += area; }
+                            if (showAreas)
+                                DrawVisualTarget(aeroTargets, ref usedAeroTargets, camera, point,
+                                    new Color(0.25f, 0.95f, 0.55f), part, view, null);
                             Transform liftView = view;
                             if (normal && !preview.TryGetPreviewTransform(normal, out liftView)) liftView = null;
                             if (liftView)
@@ -724,12 +767,16 @@ namespace UnityExplorer.Runtime
                             }
                         }
                     }
+                    if (showJoints && aeroPartType.IsInstanceOfType(part))
+                        DrawPartJoints(camera, part, view, ref usedLines, ref usedJointTargets);
                 }
             }
             if (showMass && totalMass > 0f) DrawMarker(ref massMarker, camera, massSum / totalMass, Color.yellow, 14f);
             else HideMarker(massMarker);
             if (showLift && totalArea > 0f) DrawMarker(ref liftMarker, camera, liftSum / totalArea, Color.cyan, 14f);
             else HideMarker(liftMarker);
+            HideVisualTargets(aeroTargets, usedAeroTargets);
+            HideVisualTargets(jointTargets, usedJointTargets);
             for (int i = usedLines; i < aeroLines.Count; i++) if (aeroLines[i]) aeroLines[i].gameObject.SetActive(false);
         }
 
@@ -763,6 +810,118 @@ namespace UnityExplorer.Runtime
             { position = Vector3.zero; return false; }
             position = target.TransformPoint(offset);
             return true;
+        }
+
+        private void DrawVisualTarget(List<VisualTarget> pool, ref int used, Camera camera, Vector3 point,
+            Color color, Component part, Transform view, object joint)
+        {
+            VisualTarget target;
+            if (used < pool.Count) target = pool[used];
+            else { target = new VisualTarget(); pool.Add(target); }
+            used++;
+            DrawMarker(ref target.Image, camera, point, color, joint == null ? 15f : 19f);
+            if (!target.Image) return;
+            target.Part = part; target.View = view; target.Joint = joint;
+            target.Image.raycastTarget = true;
+            DesignerVisualClick click = target.Image.GetComponent<DesignerVisualClick>();
+            if (!click)
+            {
+                click = target.Image.gameObject.AddComponent<DesignerVisualClick>();
+                VisualTarget captured = target;
+                click.Click = () => OpenVisualTarget(captured);
+            }
+            if (showAreas && showJoints && target.Image.gameObject.activeSelf)
+            {
+                var rect = (RectTransform)target.Image.transform;
+                rect.anchoredPosition += new Vector2(joint == null ? -9f : 9f, 0f);
+            }
+        }
+
+        private static void HideVisualTargets(List<VisualTarget> pool, int first)
+        {
+            for (int i = first; i < pool.Count; i++) if (pool[i].Image) pool[i].Image.gameObject.SetActive(false);
+        }
+
+        private void OpenVisualTarget(VisualTarget target)
+        {
+            if (!target.Part || !target.View || !preview.ContainsPrefabObject(target.Part)) return;
+            selected = target.View;
+            RebuildSelection();
+            UIManager.ShowMenu = true;
+            if (target.Joint != null)
+            {
+                preview.RegisterInspectorObject(target.Joint, target.Part);
+                InspectorManager.Inspect(target.Joint);
+            }
+            else InspectorManager.Inspect(target.Part);
+            message = null;
+        }
+
+        private void DrawPartJoints(Camera camera, Component owner, Transform ownerView, ref int usedLines, ref int usedTargets)
+        {
+            var joints = jointsField.GetValue(owner) as IEnumerable;
+            if (joints == null) return;
+            foreach (object joint in joints)
+            {
+                if (joint == null) continue;
+                Component connectedPart = connectedPartField.GetValue(joint) as Component;
+                Transform anchor = jointAnchorField.GetValue(joint) as Transform;
+                if (!connectedPart)
+                    for (Transform node = owner.transform.parent; node; node = node.parent)
+                    {
+                        connectedPart = node.GetComponent(unitPartType);
+                        if (connectedPart && !preview.IsRemovedComponent(connectedPart)) break;
+                        connectedPart = null;
+                    }
+                Transform otherView = null;
+                if (connectedPart && !preview.IsRemovedComponent(connectedPart))
+                    preview.TryGetPreviewTransform(connectedPart.transform, out otherView);
+                Vector3 jointPoint = ownerView.position;
+                if (anchor && preview.TryGetPreviewTransform(anchor, out Transform anchorView) && anchorView)
+                    jointPoint = anchorView.position;
+                else if (otherView) jointPoint = (ownerView.position + otherView.position) * 0.5f;
+                DrawVisualTarget(jointTargets, ref usedTargets, camera, jointPoint,
+                    new Color(0.78f, 0.38f, 1f), owner, ownerView, joint);
+                if (!otherView) continue;
+                bool ownerIsChild = IsBelow(owner.transform, connectedPart.transform);
+                bool otherIsChild = IsBelow(connectedPart.transform, owner.transform);
+                if (!ownerIsChild && !otherIsChild)
+                {
+                    DrawJointSegment(camera, ref usedLines, ownerView.position, jointPoint, Color.gray);
+                    DrawJointSegment(camera, ref usedLines, jointPoint, otherView.position, Color.gray);
+                    continue;
+                }
+                Vector3 parent = ownerIsChild ? otherView.position : ownerView.position;
+                Vector3 child = ownerIsChild ? ownerView.position : otherView.position;
+                DrawJointSegment(camera, ref usedLines, parent, jointPoint, new Color(0.35f, 1f, 0.45f));
+                DrawJointArrow(camera, ref usedLines, jointPoint, child, new Color(1f, 0.65f, 0.15f));
+            }
+        }
+
+        private static bool IsBelow(Transform node, Transform ancestor)
+        {
+            for (Transform parent = node.parent; parent; parent = parent.parent) if (parent == ancestor) return true;
+            return false;
+        }
+
+        private void DrawJointSegment(Camera camera, ref int used, Vector3 from, Vector3 to, Color color)
+        {
+            LineRenderer line = AcquireAeroLine(ref used, from, camera, color, 2);
+            line.SetPosition(0, from); line.SetPosition(1, to);
+        }
+
+        private void DrawJointArrow(Camera camera, ref int used, Vector3 from, Vector3 to, Color color)
+        {
+            Vector3 delta = to - from;
+            if (delta.sqrMagnitude < 0.0001f) { DrawJointSegment(camera, ref used, from, to, color); return; }
+            Vector3 direction = delta.normalized;
+            Vector3 side = Vector3.Cross(direction, camera.transform.forward).normalized;
+            if (side.sqrMagnitude < 0.01f) side = Vector3.Cross(direction, camera.transform.up).normalized;
+            float head = Mathf.Clamp(delta.magnitude * 0.18f, 0.05f, 0.5f);
+            LineRenderer line = AcquireAeroLine(ref used, from, camera, color, 5);
+            line.SetPosition(0, from); line.SetPosition(1, to);
+            line.SetPosition(2, to - direction * head + side * head * 0.45f);
+            line.SetPosition(3, to); line.SetPosition(4, to - direction * head - side * head * 0.45f);
         }
 
         private LineRenderer AcquireAeroLine(ref int used, Vector3 point, Camera camera, Color color, int count)
@@ -1137,8 +1296,10 @@ namespace UnityExplorer.Runtime
                 {
                     Component part = node.GetComponent(aeroPartType);
                     if (!part || preview.IsRemovedComponent(part)) continue;
+                    float wingArea = (float)wingAreaField.GetValue(part);
+                    measurements = string.Format(CultureInfo.InvariantCulture, "  wingArea={0:0.###}", wingArea);
                     if (wingPlanforms.TryGetValue(part, out WingPlanform shape) && shape.Corners != null)
-                        measurements = string.Format(CultureInfo.InvariantCulture, "  area≈{0:0.##}  span={1:0.##}  root={2:0.##}  tip={3:0.##}",
+                        measurements += string.Format(CultureInfo.InvariantCulture, "  mesh≈{0:0.##}  span={1:0.##}  root={2:0.##}  tip={3:0.##}",
                             shape.Area, shape.Span, shape.RootChord, shape.TipChord);
                     break;
                 }
@@ -1169,6 +1330,15 @@ namespace UnityExplorer.Runtime
             meshReadback.Dispose();
             if (gizmoRoot) UnityEngine.Object.Destroy(gizmoRoot);
             if (lineMaterial) UnityEngine.Object.Destroy(lineMaterial);
+        }
+    }
+
+    internal sealed class DesignerVisualClick : MonoBehaviour, IPointerClickHandler
+    {
+        internal Action Click;
+        public void OnPointerClick(PointerEventData eventData)
+        {
+            if (eventData.button == PointerEventData.InputButton.Left) Click?.Invoke();
         }
     }
 

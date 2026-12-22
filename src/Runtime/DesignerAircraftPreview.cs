@@ -9,6 +9,7 @@ namespace UnityExplorer.Runtime
         private readonly Dictionary<Transform, Transform> prefabTransforms = new();
         private readonly Dictionary<Transform, Transform> previewTransforms = new();
         private readonly Dictionary<Transform, TransformState> lastTransforms = new();
+        private readonly Dictionary<object, Component> inspectorOwners = new();
         private readonly List<ComponentState> hiddenComponents = new();
         private readonly HashSet<Component> hiddenSet = new();
         private readonly List<RigidbodyState> frozenBodies = new();
@@ -110,11 +111,17 @@ namespace UnityExplorer.Runtime
 
         internal bool ContainsPrefabObject(object value)
         {
+            if (value != null && inspectorOwners.TryGetValue(value, out Component owner)) value = owner;
             GameObject obj = value is GameObject go ? go : value is Component component && component ? component.gameObject : null;
             if (!obj || !PrefabRoot) return false;
             for (Transform node = obj.transform; node; node = node.parent)
                 if (node == PrefabRoot.transform) return true;
             return false;
+        }
+
+        internal void RegisterInspectorObject(object value, Component owner)
+        {
+            if (value != null && owner && ContainsPrefabObject(owner)) inspectorOwners[value] = owner;
         }
 
         internal void RefreshPreviewTransform(object value)
@@ -294,6 +301,7 @@ namespace UnityExplorer.Runtime
             prefabTransforms.Clear();
             previewTransforms.Clear();
             lastTransforms.Clear();
+            inspectorOwners.Clear();
             entry = null;
         }
 
