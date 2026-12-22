@@ -53,12 +53,33 @@ namespace UnityExplorer.Runtime
         private Vector3 dragPivot;
         private GameObject gizmoRoot;
         private Material lineMaterial;
+        private Material selectionMaterial;
+        private Image originMarker, massMarker, liftMarker;
+        private Sprite markerSprite;
+        private Texture2D markerTexture;
+        private Type selectionPartType;
         private readonly LineRenderer[] lines = new LineRenderer[3];
         private readonly ButtonRef[] modeButtons = new ButtonRef[3];
         private readonly InputFieldRef[,] valueInputs = new InputFieldRef[3, 3];
         private ButtonRef spaceButton;
         private ButtonRef pivotButton;
         private ButtonRef selectionButton;
+        private readonly ButtonRef[] aeroButtons = new ButtonRef[3];
+        private bool showMass, showLift, showAreas;
+        private GameObject aeroOverlay;
+        private GameObject aeroLineRoot;
+        private readonly List<LineRenderer> aeroLines = new();
+        private readonly DesignerMeshReadback meshReadback = new();
+        private readonly List<Vector2> aeroProjectionPoints = new();
+        private sealed class WingPlanform
+        {
+            internal Vector3[] Corners;
+            internal float NextUpdate, Area, Span, RootChord, TipChord;
+        }
+        private readonly Dictionary<Component, WingPlanform> wingPlanforms = new();
+        private Component nextPlanformPart;
+        private Type unitPartType, aeroPartType;
+        private FieldInfo massField, massCenterField, wingAreaField, liftCenterField, liftNormalField;
         private Text status;
         private string message;
         private bool updateErrorReported;
@@ -105,6 +126,9 @@ namespace UnityExplorer.Runtime
                 }
                 if (!MouseInspector.Inspecting) HandleMouse();
                 DrawGizmos();
+                DrawSelection();
+                meshReadback.Update();
+                UpdateAeroOverlay();
                 UpdateValues();
                 UpdateStatus();
             }
@@ -342,9 +366,15 @@ namespace UnityExplorer.Runtime
 
         private void CreateGizmos()
         {
-            Shader shader = Shader.Find("UI/Default");
+            Shader shader = Shader.Find("Hidden/Internal-Colored");
             if (!shader) throw new InvalidOperationException("The gizmo shader is unavailable.");
             lineMaterial = new Material(shader);
+            lineMaterial.SetInt("_SrcBlend", 5);
+            lineMaterial.SetInt("_DstBlend", 10);
+            lineMaterial.SetInt("_ZWrite", 0);
+            lineMaterial.SetInt("_ZTest", 8);
+            lineMaterial.SetInt("_Cull", 0);
+            lineMaterial.renderQueue = 4000;
             gizmoRoot = new GameObject("NuclearExplorer_DesignerGizmos");
             gizmoRoot.SetActive(false);
             for (int i = 0; i < lines.Length; i++)
@@ -357,6 +387,114 @@ namespace UnityExplorer.Runtime
                 SetLineColor(line, Colors[i]);
                 lines[i] = line;
             }
+        }
+
+        private void DrawSelection()
+        {
+            Camera camera = Camera.main;
+            if (!selected || !camera || !selected.gameObject.activeInHierarchy)
+            {
+                HideMarker(originMarker);
+                return;
+            }
+            DrawMarker(ref originMarker, camera, selected.position, new Color(1f, 0.45f, 0.03f), 12f);
+
+            if (!selectionMaterial)
+            {
+                Shader shader = Shader.Find("Hidden/Internal-Colored");
+                if (!shader) return;
+                selectionMaterial = new Material(shader);
+                selectionMaterial.SetColor("_Color", new Color(1f, 0.72f, 0.08f, 0.14f));
+                selectionMaterial.SetInt("_SrcBlend", 5);
+                selectionMaterial.SetInt("_DstBlend", 10);
+                selectionMaterial.SetInt("_ZWrite", 0);
+                selectionMaterial.SetInt("_ZTest", 4);
+                selectionMaterial.SetInt("_Cull", 2);
+                selectionMaterial.renderQueue = 3100;
+            }
+            if (selectionPartType == null)
+                selectionPartType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("UnitPart", false)).FirstOrDefault(t => t != null);
+            foreach (MeshFilter filter in selected.GetComponentsInChildren<MeshFilter>(true))
+            {
+                if (!filter || !filter.sharedMesh || !filter.gameObject.activeInHierarchy || !BelongsToSelectedPart(filter.transform)) continue;
+                Renderer renderer = filter.GetComponent<Renderer>();
+                if (!renderer || !renderer.enabled) continue;
+                DrawSelectionMesh(filter.sharedMesh, filter.transform, renderer.gameObject.layer, camera);
+            }
+            foreach (SkinnedMeshRenderer renderer in selected.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (!renderer || !renderer.sharedMesh || !renderer.enabled || !renderer.gameObject.activeInHierarchy || !BelongsToSelectedPart(renderer.transform)) continue;
+                DrawSelectionMesh(renderer.sharedMesh, renderer.transform, renderer.gameObject.layer, camera);
+            }
+        }
+
+        private bool BelongsToSelectedPart(Transform node)
+        {
+            if (selectionPartType == null) return true;
+            for (Transform current = node; current && current != selected; current = current.parent)
+                if (preview.TryGetPrefabTransform(current, out Transform source) && source)
+                    foreach (Component part in source.GetComponents(selectionPartType))
+                        if (part && !preview.IsRemovedComponent(part)) return false;
+            return true;
+        }
+
+        private void DrawSelectionMesh(Mesh mesh, Transform target, int layer, Camera camera)
+        {
+            Matrix4x4 matrix = target.localToWorldMatrix;
+            for (int i = 0; i < mesh.subMeshCount; i++)
+                Graphics.DrawMesh(mesh, matrix, selectionMaterial, layer, camera, i);
+        }
+
+        private static void HideMarker(Image marker)
+        {
+            if (marker) marker.gameObject.SetActive(false);
+        }
+
+        private void DrawMarker(ref Image marker, Camera camera, Vector3 worldPosition, Color color, float size)
+        {
+            if (!UIManager.UIRoot || !UIManager.UICanvas) return;
+            if (!aeroOverlay)
+            {
+                aeroOverlay = UIFactory.CreateUIObject("DesignerMarkers", UIManager.UIRoot);
+                var overlay = (RectTransform)aeroOverlay.transform;
+                overlay.anchorMin = Vector2.zero; overlay.anchorMax = Vector2.one;
+                overlay.offsetMin = Vector2.zero; overlay.offsetMax = Vector2.zero;
+                overlay.pivot = new Vector2(0.5f, 0.5f);
+            }
+            if (!markerSprite)
+            {
+                markerTexture = new Texture2D(32, 32, TextureFormat.RGBA32, false);
+                var pixels = new Color32[32 * 32];
+                for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++)
+                {
+                    float radius = Mathf.Sqrt((x - 15.5f) * (x - 15.5f) + (y - 15.5f) * (y - 15.5f));
+                    byte alpha = (byte)(Mathf.Clamp01(15.5f - radius) * 255f);
+                    pixels[y * 32 + x] = new Color32(255, 255, 255, alpha);
+                }
+                markerTexture.SetPixels32(pixels);
+                markerTexture.Apply();
+                markerSprite = Sprite.Create(markerTexture, new Rect(0, 0, 32, 32), new Vector2(0.5f, 0.5f));
+            }
+            if (!marker)
+            {
+                GameObject obj = UIFactory.CreateUIObject("DesignerMarker", aeroOverlay);
+                marker = obj.AddComponent<Image>();
+                marker.sprite = markerSprite;
+                marker.raycastTarget = false;
+                var rect = (RectTransform)obj.transform;
+                rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+                rect.pivot = new Vector2(0.5f, 0.5f);
+                rect.sizeDelta = new Vector2(size, size);
+            }
+            Vector3 screen = camera.WorldToScreenPoint(worldPosition);
+            bool visible = screen.z > 0f && screen.x >= 0f && screen.x <= Screen.width && screen.y >= 0f && screen.y <= Screen.height;
+            marker.gameObject.SetActive(visible);
+            if (!visible) return;
+            aeroOverlay.SetActive(true);
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle((RectTransform)aeroOverlay.transform, screen,
+                UIManager.UICanvas.worldCamera, out Vector2 position))
+                ((RectTransform)marker.transform).anchoredPosition = position;
+            marker.color = color;
         }
 
         private static void SetLineCount(LineRenderer line, int count)
@@ -378,7 +516,7 @@ namespace UnityExplorer.Runtime
         private void CreateUI(GameObject overlay)
         {
             GameObject toolbar = UIFactory.CreateUIObject("DesignerTools", overlay);
-            UIFactory.SetLayoutElement(toolbar, minWidth: 610, minHeight: 180, flexibleWidth: 9999, flexibleHeight: 9999);
+            UIFactory.SetLayoutElement(toolbar, minWidth: 610, minHeight: 212, flexibleWidth: 9999, flexibleHeight: 9999);
             Image background = toolbar.AddComponent<Image>();
             background.color = new Color(0.06f, 0.06f, 0.06f, 1f);
             string[] labels = { "Translate [1]", "Rotate [2]", "Scale [3]" };
@@ -444,9 +582,19 @@ namespace UnityExplorer.Runtime
                     valueInputs[row, axis] = input;
                 }
             }
+            string[] aeroNames = { "CoM", "CoL (estimate)", "AeroPart areas" };
+            for (int i = 0; i < aeroNames.Length; i++)
+            {
+                int index = i;
+                ButtonRef button = UIFactory.CreateButton(toolbar, "AeroDisplay" + i, aeroNames[i]);
+                PositionButton(button, 5f + 145f * i, -149f, 140f, 25f);
+                button.OnClick += () => ToggleAero(index);
+                aeroButtons[i] = button;
+            }
+            UpdateAeroButtons();
             status = UIFactory.CreateLabel(toolbar, "DesignerStatus", "Click an aircraft part", TextAnchor.MiddleLeft, Color.white, true, 12);
             var statusRect = (RectTransform)status.transform;
-            PositionRect(statusRect, 8f, -149f, 594f, 26f);
+            PositionRect(statusRect, 8f, -179f, 594f, 26f);
             status.raycastTarget = false;
         }
 
@@ -483,6 +631,248 @@ namespace UnityExplorer.Runtime
             if (spaceButton != null) spaceButton.ButtonText.text = localSpace ? "Local" : "Global";
             if (pivotButton != null) pivotButton.ButtonText.text = centerPivot ? "Center" : "Pivot";
             if (selectionButton != null) selectionButton.ButtonText.text = connected ? "Connected" : "Selected";
+        }
+
+        private void ToggleAero(int index)
+        {
+            if (index == 0) showMass = !showMass;
+            else if (index == 1) showLift = !showLift;
+            else showAreas = !showAreas;
+            UpdateAeroButtons();
+            if (!showMass) HideMarker(massMarker);
+            if (!showLift) HideMarker(liftMarker);
+            if (!showLift && !showAreas && aeroLineRoot) aeroLineRoot.SetActive(false);
+        }
+
+        private void UpdateAeroButtons()
+        {
+            bool[] values = { showMass, showLift, showAreas };
+            for (int i = 0; i < aeroButtons.Length; i++)
+                if (aeroButtons[i] != null)
+                    RuntimeHelper.SetColorBlock(aeroButtons[i].Component,
+                        values[i] ? new Color(0.2f, 0.45f, 0.31f) : new Color(0.25f, 0.25f, 0.25f));
+        }
+
+        private void EnsureAeroMetadata()
+        {
+            if (unitPartType != null) return;
+            unitPartType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("UnitPart", false)).FirstOrDefault(t => t != null);
+            aeroPartType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("AeroPart", false)).FirstOrDefault(t => t != null);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            massField = unitPartType?.GetField("mass", flags);
+            massCenterField = unitPartType?.GetField("centerOfMass", flags);
+            wingAreaField = aeroPartType?.GetField("wingArea", flags);
+            liftCenterField = aeroPartType?.GetField("centerOfLift", flags);
+            liftNormalField = aeroPartType?.GetField("liftNormal", flags);
+            if (massField == null || massCenterField == null || wingAreaField == null || liftCenterField == null || liftNormalField == null)
+            {
+                unitPartType = null;
+                throw new InvalidOperationException("Aircraft mass or aerodynamic fields are unavailable.");
+            }
+        }
+
+        private void UpdateAeroOverlay()
+        {
+            if (!showMass && !showLift && !showAreas) return;
+            Camera camera = Camera.main;
+            if (!camera || !UIManager.UIRootRect) return;
+            EnsureAeroMetadata();
+            nextPlanformPart = null;
+            float earliestPlanform = float.PositiveInfinity;
+            if (showAreas)
+                foreach (var candidate in wingPlanforms)
+                    if (candidate.Key && preview.ContainsPrefabObject(candidate.Key) && !preview.IsRemovedComponent(candidate.Key) &&
+                        candidate.Value.NextUpdate <= Time.unscaledTime && candidate.Value.NextUpdate < earliestPlanform)
+                    { nextPlanformPart = candidate.Key; earliestPlanform = candidate.Value.NextUpdate; }
+            Vector3 massSum = Vector3.zero, liftSum = Vector3.zero;
+            float totalMass = 0f, totalArea = 0f;
+            int usedLines = 0;
+            foreach (var pair in preview.MappedTransforms)
+            {
+                Transform view = pair.Key, prefab = pair.Value;
+                if (!view || !prefab) continue;
+                foreach (Component part in prefab.GetComponents(unitPartType))
+                {
+                    if (!part || preview.IsRemovedComponent(part)) continue;
+                    if (showMass)
+                    {
+                        float mass = (float)massField.GetValue(part);
+                        Transform center = massCenterField.GetValue(part) as Transform;
+                        if (mass > 0f && !float.IsNaN(mass) && !float.IsInfinity(mass) &&
+                            TryPreviewPoint(center, view, Vector3.zero, out Vector3 point))
+                        { massSum += point * mass; totalMass += mass; }
+                    }
+                    if ((showLift || showAreas) && aeroPartType.IsInstanceOfType(part))
+                    {
+                        float area = (float)wingAreaField.GetValue(part);
+                        Transform normal = liftNormalField.GetValue(part) as Transform;
+                        Vector3 offset = (Vector3)liftCenterField.GetValue(part);
+                        if (!float.IsNaN(area) && !float.IsInfinity(area) && TryPreviewPoint(normal, view, offset, out Vector3 point))
+                        {
+                            if (area > 0f) { liftSum += point * area; totalArea += area; }
+                            Transform liftView = view;
+                            if (normal && !preview.TryGetPreviewTransform(normal, out liftView)) liftView = null;
+                            if (liftView)
+                            {
+                                Vector3 direction = liftView.up.normalized;
+                                if (showLift && area > 0f)
+                                    DrawLiftArrow(camera, ref usedLines, point, direction, liftView.right, area);
+                                if (showAreas && GetCachedPlanform(part, view, liftView, point, out Vector3[] corners))
+                                {
+                                    DrawWingPlanform(camera, ref usedLines, corners);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (showMass && totalMass > 0f) DrawMarker(ref massMarker, camera, massSum / totalMass, Color.yellow, 14f);
+            else HideMarker(massMarker);
+            if (showLift && totalArea > 0f) DrawMarker(ref liftMarker, camera, liftSum / totalArea, Color.cyan, 14f);
+            else HideMarker(liftMarker);
+            for (int i = usedLines; i < aeroLines.Count; i++) if (aeroLines[i]) aeroLines[i].gameObject.SetActive(false);
+        }
+
+        private bool GetCachedPlanform(Component part, Transform view, Transform lift, Vector3 origin, out Vector3[] corners)
+        {
+            if (!wingPlanforms.TryGetValue(part, out WingPlanform planform))
+                wingPlanforms.Add(part, planform = new WingPlanform());
+            if (part == nextPlanformPart)
+            {
+                planform.NextUpdate = Time.unscaledTime + 0.25f;
+                if (TryGetWingPlanform(view, lift, origin, out Vector3[] world, out float area,
+                    out float span, out float rootChord, out float tipChord))
+                {
+                    planform.Corners = new Vector3[world.Length];
+                    for (int i = 0; i < world.Length; i++) planform.Corners[i] = view.InverseTransformPoint(world[i]);
+                    planform.Area = area; planform.Span = span;
+                    planform.RootChord = rootChord; planform.TipChord = tipChord;
+                }
+                else planform.Corners = null;
+            }
+            if (planform.Corners == null) { corners = null; return false; }
+            corners = new Vector3[planform.Corners.Length];
+            for (int i = 0; i < corners.Length; i++) corners[i] = view.TransformPoint(planform.Corners[i]);
+            return true;
+        }
+
+        private bool TryPreviewPoint(Transform source, Transform fallback, Vector3 offset, out Vector3 position)
+        {
+            Transform target = fallback;
+            if (source && (!preview.TryGetPreviewTransform(source, out target) || !target))
+            { position = Vector3.zero; return false; }
+            position = target.TransformPoint(offset);
+            return true;
+        }
+
+        private LineRenderer AcquireAeroLine(ref int used, Vector3 point, Camera camera, Color color, int count)
+        {
+            if (!aeroLineRoot) aeroLineRoot = new GameObject("NuclearExplorer_DesignerAeroLines");
+            aeroLineRoot.SetActive(true);
+            LineRenderer line;
+            if (used < aeroLines.Count) line = aeroLines[used];
+            else
+            {
+                var obj = new GameObject("AeroLine" + used);
+                obj.transform.SetParent(aeroLineRoot.transform, false);
+                line = obj.AddComponent<LineRenderer>();
+                line.useWorldSpace = true;
+                line.sharedMaterial = lineMaterial;
+                aeroLines.Add(line);
+            }
+            used++;
+            line.gameObject.SetActive(true);
+            SetLineCount(line, count);
+            SetLineColor(line, color);
+            SetLineWidth(line, Mathf.Clamp(Vector3.Distance(camera.transform.position, point) * 0.0015f, 0.01f, 0.12f));
+            return line;
+        }
+
+        private void DrawLiftArrow(Camera camera, ref int used, Vector3 point, Vector3 direction, Vector3 side, float area)
+        {
+            float length = Mathf.Clamp(Mathf.Sqrt(area) * 0.5f, 0.5f, 4f);
+            Vector3 tip = point + direction * length;
+            side = Vector3.ProjectOnPlane(side, direction).normalized;
+            if (side.sqrMagnitude < 0.01f) side = Vector3.Cross(direction, camera.transform.forward).normalized;
+            float head = length * 0.2f;
+            LineRenderer line = AcquireAeroLine(ref used, point, camera, Color.cyan, 5);
+            line.SetPosition(0, point);
+            line.SetPosition(1, tip);
+            line.SetPosition(2, tip - direction * head + side * head * 0.5f);
+            line.SetPosition(3, tip);
+            line.SetPosition(4, tip - direction * head - side * head * 0.5f);
+        }
+
+        private void DrawWingPlanform(Camera camera, ref int used, Vector3[] corners)
+        {
+            LineRenderer line = AcquireAeroLine(ref used, corners[0], camera, new Color(0.45f, 1f, 0.5f), 5);
+            for (int i = 0; i < 5; i++) line.SetPosition(i, corners[i % 4]);
+        }
+
+        private bool TryGetWingPlanform(Transform part, Transform lift, Vector3 origin, out Vector3[] corners,
+            out float area, out float span, out float rootChord, out float tipChord)
+        {
+            corners = null;
+            area = span = rootChord = tipChord = 0f;
+            Vector3 normal = lift.up.normalized;
+            Vector3 xAxis = Vector3.ProjectOnPlane(lift.right, normal).normalized;
+            if (xAxis.sqrMagnitude < 0.01f) return false;
+            Vector3 yAxis = Vector3.Cross(normal, xAxis).normalized;
+            float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+            aeroProjectionPoints.Clear();
+            foreach (MeshFilter filter in part.GetComponentsInChildren<MeshFilter>(true))
+                if (filter && filter.sharedMesh && BelongsToAeroPart(filter.transform, part))
+                    AddMeshProjection(filter.sharedMesh, filter.transform, origin, xAxis, yAxis, ref minX, ref maxX);
+            foreach (SkinnedMeshRenderer renderer in part.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                if (renderer && renderer.sharedMesh && BelongsToAeroPart(renderer.transform, part))
+                    AddMeshProjection(renderer.sharedMesh, renderer.transform, origin, xAxis, yAxis, ref minX, ref maxX);
+            span = maxX - minX;
+            if (aeroProjectionPoints.Count == 0 || span < 0.0001f) return false;
+            float minRoot = float.PositiveInfinity, maxRoot = float.NegativeInfinity;
+            float minTip = float.PositiveInfinity, maxTip = float.NegativeInfinity;
+            float rootReference = Vector3.Dot(preview.PreviewRoot.transform.position - origin, xAxis);
+            bool rootAtMin = Mathf.Abs(rootReference - minX) <= Mathf.Abs(rootReference - maxX);
+            float edgeWidth = span * 0.1f;
+            foreach (Vector2 p in aeroProjectionPoints)
+            {
+                bool nearMin = p.x <= minX + edgeWidth;
+                bool nearMax = p.x >= maxX - edgeWidth;
+                if (rootAtMin ? nearMin : nearMax) { minRoot = Mathf.Min(minRoot, p.y); maxRoot = Mathf.Max(maxRoot, p.y); }
+                if (rootAtMin ? nearMax : nearMin) { minTip = Mathf.Min(minTip, p.y); maxTip = Mathf.Max(maxTip, p.y); }
+            }
+            if (float.IsInfinity(minRoot) || float.IsInfinity(minTip)) return false;
+            rootChord = maxRoot - minRoot;
+            tipChord = maxTip - minTip;
+            area = span * (rootChord + tipChord) * 0.5f;
+            float rootX = rootAtMin ? minX : maxX, tipX = rootAtMin ? maxX : minX;
+            corners = new[] { origin + xAxis * rootX + yAxis * minRoot, origin + xAxis * rootX + yAxis * maxRoot,
+                origin + xAxis * tipX + yAxis * maxTip, origin + xAxis * tipX + yAxis * minTip };
+            return true;
+        }
+
+        private bool BelongsToAeroPart(Transform node, Transform part)
+        {
+            for (Transform current = node; current && current != part; current = current.parent)
+                if (preview.TryGetPrefabTransform(current, out Transform source) && source)
+                    foreach (Component other in source.GetComponents(aeroPartType))
+                        if (other && !preview.IsRemovedComponent(other)) return false;
+            return true;
+        }
+
+        private void AddMeshProjection(Mesh mesh, Transform meshTransform, Vector3 origin, Vector3 xAxis, Vector3 yAxis,
+            ref float minX, ref float maxX)
+        {
+            Vector3[] vertices = meshReadback.GetVertices(mesh);
+            if (vertices == null || vertices.Length == 0) return;
+            Matrix4x4 localToWorld = meshTransform.localToWorldMatrix;
+            foreach (Vector3 vertex in vertices)
+            {
+                Vector3 relative = localToWorld.MultiplyPoint3x4(vertex) - origin;
+                float x = Vector3.Dot(relative, xAxis), y = Vector3.Dot(relative, yAxis);
+                if (float.IsNaN(x) || float.IsInfinity(x) || float.IsNaN(y) || float.IsInfinity(y)) continue;
+                minX = Mathf.Min(minX, x); maxX = Mathf.Max(maxX, x);
+                aeroProjectionPoints.Add(new Vector2(x, y));
+            }
         }
 
         private Vector3 DisplayValues(int row)
@@ -740,7 +1130,20 @@ namespace UnityExplorer.Runtime
             if (!status) return;
             string name = selected ? selected.name : "Click an aircraft part";
             string count = connected && selection != null ? "  [" + selection.PartCount + " parts]" : string.Empty;
-            status.text = message ?? (name + count + (preview.HasUnsavedChanges ? "  • Unsaved" : ""));
+            string measurements = "";
+            if (showAreas && selected && aeroPartType != null && preview.TryGetPrefabTransform(selected, out Transform source))
+            {
+                for (Transform node = source; node; node = node.parent)
+                {
+                    Component part = node.GetComponent(aeroPartType);
+                    if (!part || preview.IsRemovedComponent(part)) continue;
+                    if (wingPlanforms.TryGetValue(part, out WingPlanform shape) && shape.Corners != null)
+                        measurements = string.Format(CultureInfo.InvariantCulture, "  area≈{0:0.##}  span={1:0.##}  root={2:0.##}  tip={3:0.##}",
+                            shape.Area, shape.Span, shape.RootChord, shape.TipChord);
+                    break;
+                }
+            }
+            status.text = message ?? (name + count + measurements + (preview.HasUnsavedChanges ? "  • Unsaved" : ""));
         }
 
         private static bool PointerOverUI()
@@ -758,6 +1161,12 @@ namespace UnityExplorer.Runtime
 
         private void OnDestroy()
         {
+            if (selectionMaterial) UnityEngine.Object.Destroy(selectionMaterial);
+            if (aeroOverlay) UnityEngine.Object.Destroy(aeroOverlay);
+            if (aeroLineRoot) UnityEngine.Object.Destroy(aeroLineRoot);
+            if (markerSprite) UnityEngine.Object.Destroy(markerSprite);
+            if (markerTexture) UnityEngine.Object.Destroy(markerTexture);
+            meshReadback.Dispose();
             if (gizmoRoot) UnityEngine.Object.Destroy(gizmoRoot);
             if (lineMaterial) UnityEngine.Object.Destroy(lineMaterial);
         }
