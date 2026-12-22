@@ -214,17 +214,39 @@ namespace UnityExplorer.Runtime
         public override Vector2 DefaultAnchorMax => new Vector2(0.75f, 0.35f);
         public override void SetDefaultSizeAndPosition()
         {
-            Rect.anchorMin = Rect.anchorMax = new Vector2(0.5f, 0.28f);
-            Rect.pivot = new Vector2(0.5f, 0.5f);
-            Rect.sizeDelta = new Vector2(630f, 310f);
-            Rect.anchoredPosition = Vector2.zero;
+            Vector2 screen = DesignerWindowLayout.CanvasSize(Rect);
+            const float width = 630f, height = 310f, margin = DesignerWindowLayout.Margin;
+            float left = DesignerWindowLayout.SideBySide(screen.x)
+                ? margin + DesignerWindowLayout.HierarchyWidth + margin +
+                    (screen.x - (margin + DesignerWindowLayout.HierarchyWidth + margin) - width - margin) * 0.5f
+                : Mathf.Max(margin, (screen.x - width) * 0.5f);
+            Rect.anchorMin = Rect.anchorMax = Vector2.zero;
+            Rect.pivot = Vector2.zero;
+            Rect.sizeDelta = new Vector2(width, height);
+            Rect.anchoredPosition = new Vector2(left, margin);
             LayoutRebuilder.ForceRebuildLayoutImmediate(Rect);
-            EnsureValidPosition();
-            EnsureValidSize();
+            Dragger.OnEndResize();
         }
         protected override PanelDragger CreatePanelDragger() => new UEPanelDragger(this);
         protected override void ConstructPanelContent() { }
         protected override void OnClosePanelClicked() => EncyclopediaDesignerMode.RequestExit();
+    }
+
+    internal static class DesignerWindowLayout
+    {
+        internal const float Margin = 12f;
+        internal const float HierarchyWidth = 340f;
+        internal static bool SideBySide(float width) => width >= HierarchyWidth + 630f + Margin * 3f;
+
+        internal static Vector2 CanvasSize(RectTransform panel)
+        {
+            RectTransform parent = panel.parent as RectTransform;
+            Vector2 size = parent ? parent.rect.size : Vector2.zero;
+            float scale = UIManager.UICanvas ? Mathf.Max(0.01f, UIManager.UICanvas.scaleFactor) : 1f;
+            if (size.x <= 1f) size.x = Screen.width / scale;
+            if (size.y <= 1f) size.y = Screen.height / scale;
+            return size;
+        }
     }
 
     internal sealed class DesignerOverlayLifetime : MonoBehaviour

@@ -194,10 +194,15 @@ namespace UnityExplorer.Runtime
 
         public override void SetDefaultSizeAndPosition()
         {
-            base.SetDefaultSizeAndPosition();
-            Rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 340f);
-            Rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 540f);
-            EnsureValidPosition();
+            Vector2 screen = DesignerWindowLayout.CanvasSize(Rect);
+            const float top = 42f;
+            float bottom = DesignerWindowLayout.SideBySide(screen.x) ? DesignerWindowLayout.Margin : 310f + DesignerWindowLayout.Margin * 2f;
+            float height = Mathf.Clamp(screen.y - top - bottom, MinHeight, 540f);
+            Rect.anchorMin = Rect.anchorMax = new Vector2(0f, 1f);
+            Rect.pivot = new Vector2(0f, 1f);
+            Rect.sizeDelta = new Vector2(DesignerWindowLayout.HierarchyWidth, height);
+            Rect.anchoredPosition = new Vector2(DesignerWindowLayout.Margin, -top);
+            LayoutRebuilder.ForceRebuildLayoutImmediate(Rect);
             Dragger.OnEndResize();
         }
 
