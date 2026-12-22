@@ -670,45 +670,47 @@ namespace UnityExplorer.Runtime
             string[] axisNames = { "X", "Y", "Z" };
             for (int row = 0; row < 3; row++)
             {
-                Text label = UIFactory.CreateLabel(toolbar, "ValueLabel" + row, rowNames[row], TextAnchor.MiddleLeft, Color.white, true, 12);
+                Text label = UIFactory.CreateLabel(toolbar, "ValueLabel" + row, rowNames[row], TextAnchor.MiddleLeft, Color.white, true, 13);
                 PositionRect((RectTransform)label.transform, 8f, -66f - row * 27f, 75f, 24f);
                 label.raycastTarget = false;
                 for (int axis = 0; axis < 3; axis++)
                 {
                     int capturedRow = row, capturedAxis = axis;
                     float x = 86f + axis * 169f;
-                    Text axisLabel = UIFactory.CreateLabel(toolbar, "ValueAxis" + row + axis, axisNames[axis], TextAnchor.MiddleCenter, Colors[axis], true, 12);
+                    Text axisLabel = UIFactory.CreateLabel(toolbar, "ValueAxis" + row + axis, axisNames[axis], TextAnchor.MiddleCenter, Colors[axis], true, 13);
                     PositionRect((RectTransform)axisLabel.transform, x, -66f - row * 27f, 18f, 24f);
                     axisLabel.raycastTarget = false;
                     InputFieldRef input = UIFactory.CreateInputField(toolbar, "Value" + row + axis, "—");
                     PositionRect(input.Transform, x + 20f, -66f - row * 27f, 135f, 24f);
-                    input.Component.textComponent.fontSize = 12;
+                    input.Component.textComponent.fontSize = 13;
                     input.Component.GetOnEndEdit().AddListener(value => ApplyInput(capturedRow, capturedAxis, value));
                     valueInputs[row, axis] = input;
                 }
             }
             string[] aeroNames = { "CoM", "CoL (estimate)", "AeroPart areas", "Joints" };
+            float[] aeroX = { 5f, 89f, 218f, 347f };
+            float[] aeroWidth = { 80f, 125f, 125f, 80f };
             for (int i = 0; i < aeroNames.Length; i++)
             {
                 int index = i;
                 ButtonRef button = UIFactory.CreateButton(toolbar, "AeroDisplay" + i, aeroNames[i]);
-                PositionButton(button, 5f + 145f * i, -149f, 140f, 25f);
+                PositionButton(button, aeroX[i], -149f, aeroWidth[i], 25f);
                 button.OnClick += () => ToggleAero(index);
                 aeroButtons[i] = button;
             }
             UpdateAeroButtons();
             aeroScopeButton = UIFactory.CreateButton(toolbar, "AeroSelectedOnly", "Selected only");
-            PositionButton(aeroScopeButton, 5f, -178f, 140f, 22f);
+            PositionButton(aeroScopeButton, 431f, -149f, 174f, 25f);
             aeroScopeButton.OnClick += () => { selectedAeroOnly = !selectedAeroOnly; UpdateAeroButtons(); };
             UpdateAeroButtons();
             jointLegend = UIFactory.CreateUIObject("JointLegend", toolbar);
-            PositionRect((RectTransform)jointLegend.transform, 152f, -180f, 450f, 18f);
+            PositionRect((RectTransform)jointLegend.transform, 8f, -180f, 450f, 18f);
             Text parentLegend = UIFactory.CreateLabel(jointLegend, "Parent", "Parent →", TextAnchor.MiddleLeft, new Color(0.35f, 1f, 0.45f), true, 11);
-            PositionRect((RectTransform)parentLegend.transform, 0f, 0f, 65f, 18f);
+            PositionRect((RectTransform)parentLegend.transform, 0f, 0f, 65f, 18f, false);
             Text childLegend = UIFactory.CreateLabel(jointLegend, "Child", "Child", TextAnchor.MiddleLeft, new Color(1f, 0.65f, 0.15f), true, 11);
-            PositionRect((RectTransform)childLegend.transform, 65f, 0f, 48f, 18f);
+            PositionRect((RectTransform)childLegend.transform, 65f, 0f, 48f, 18f, false);
             Text jointLabel = UIFactory.CreateLabel(jointLegend, "Joint", "● Joint (click) · grey: unknown", TextAnchor.MiddleLeft, new Color(0.85f, 0.55f, 1f), true, 11);
-            PositionRect((RectTransform)jointLabel.transform, 115f, 0f, 280f, 18f);
+            PositionRect((RectTransform)jointLabel.transform, 115f, 0f, 280f, 18f, false);
             parentLegend.raycastTarget = childLegend.raycastTarget = jointLabel.raycastTarget = false;
             jointLegend.SetActive(false);
 
@@ -725,7 +727,7 @@ namespace UnityExplorer.Runtime
                 label.raycastTarget = false;
                 InputFieldRef input = UIFactory.CreateInputField(toolbar, "SnapStep" + i, "step");
                 PositionRect(input.Transform, x + 53f, -205f, 88f, 25f);
-                input.Component.textComponent.fontSize = 12;
+                input.Component.textComponent.fontSize = 13;
                 input.Text = snapSteps[i].ToString("G7", CultureInfo.InvariantCulture);
                 input.Component.GetOnEndEdit().AddListener(value => SetSnapStep(index, value));
                 snapInputs[i] = input;
@@ -737,19 +739,20 @@ namespace UnityExplorer.Runtime
             status.raycastTarget = false;
         }
 
-        private static void PositionRect(RectTransform rect, float x, float y, float width, float height)
+        private static void PositionRect(RectTransform rect, float x, float y, float width, float height, bool stretchWithToolbar = true)
         {
-            rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
+            rect.anchorMin = new Vector2(stretchWithToolbar ? x / 610f : 0f, 1f);
+            rect.anchorMax = new Vector2(stretchWithToolbar ? (x + width) / 610f : 0f, 1f);
             rect.pivot = new Vector2(0f, 1f);
-            rect.anchoredPosition = new Vector2(x, y);
-            rect.sizeDelta = new Vector2(width, height);
+            rect.anchoredPosition = new Vector2(stretchWithToolbar ? 0f : x, y);
+            rect.sizeDelta = new Vector2(stretchWithToolbar ? 0f : width, height);
         }
 
         private static void PositionButton(ButtonRef button, float x, float y, float width, float height)
         {
             var rect = (RectTransform)button.Component.transform;
             PositionRect(rect, x, y, width, height);
-            button.ButtonText.fontSize = 12;
+            button.ButtonText.fontSize = 13;
             button.ButtonText.raycastTarget = false;
         }
 

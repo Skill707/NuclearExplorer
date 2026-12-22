@@ -211,6 +211,16 @@ namespace UnityExplorer.Runtime
         public override int MinHeight => 310;
         public override Vector2 DefaultAnchorMin => new Vector2(0.25f, 0.05f);
         public override Vector2 DefaultAnchorMax => new Vector2(0.75f, 0.35f);
+        public override void SetDefaultSizeAndPosition()
+        {
+            Rect.anchorMin = Rect.anchorMax = new Vector2(0.5f, 0.28f);
+            Rect.pivot = new Vector2(0.5f, 0.5f);
+            Rect.sizeDelta = new Vector2(630f, 310f);
+            Rect.anchoredPosition = Vector2.zero;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(Rect);
+            EnsureValidPosition();
+            EnsureValidSize();
+        }
         protected override PanelDragger CreatePanelDragger() => new UEPanelDragger(this);
         protected override void ConstructPanelContent() { }
         protected override void OnClosePanelClicked() => EncyclopediaDesignerMode.RequestExit();
