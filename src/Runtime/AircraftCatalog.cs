@@ -133,7 +133,9 @@ namespace UnityExplorer.Runtime
             object encyclopedia = GetEncyclopedia();
             IDictionary lookup = GetLookup() ?? throw new InvalidOperationException("Encyclopedia is not ready.");
             Entry selectedEntry = entries.FirstOrDefault(e => ReferenceEquals(e.Definition, selected));
-            string sourceKey = selectedEntry != null ? selectedEntry.SourceKey : GetKey(selected);
+            if (selectedEntry != null)
+                throw new InvalidOperationException("Copies of custom aircraft cannot be created.");
+            string sourceKey = GetKey(selected);
             object original = GetSource(sourceKey);
             string baseKey = "nuclearexplorer.custom." + MakeSlug(name);
             string key = baseKey;

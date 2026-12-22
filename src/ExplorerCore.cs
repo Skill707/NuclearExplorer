@@ -81,6 +81,11 @@ public static class ExplorerCore
 
         UIManager.InitUI();
 
+#if MONO
+        try { EncyclopediaCopyButton.Initialize(); }
+        catch (Exception ex) { LogWarning("Encyclopedia copy button initialization failed: " + ex); }
+#endif
+
         Log($"{NAME} {VERSION} ({Universe.Context}) initialized.");
 
         // InspectorManager.Inspect(typeof(Tests.TestClass));

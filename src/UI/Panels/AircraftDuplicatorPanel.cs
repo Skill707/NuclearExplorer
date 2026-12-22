@@ -18,11 +18,8 @@ namespace UnityExplorer.UI.Panels
         public override Vector2 DefaultAnchorMin => new(0.35f, 0.3f);
         public override Vector2 DefaultAnchorMax => new(0.65f, 0.7f);
 
-        private Dropdown aircraftDropdown;
         private Dropdown createdDropdown;
-        private InputFieldRef nameInput;
         private Text statusText;
-        private readonly List<object> aircraftDefinitions = new();
         private readonly List<AircraftCatalog.Entry> createdAircraft = new();
         private bool refreshing;
         private AircraftCatalog.Entry pendingDelete;
@@ -35,35 +32,6 @@ namespace UnityExplorer.UI.Panels
 
         protected override void ConstructPanelContent()
         {
-            Text help = UIFactory.CreateLabel(ContentRoot, "Description",
-                "Create, edit and save aircraft copies. Changes are saved with Save.", TextAnchor.MiddleLeft, Color.white, true, 14);
-            UIFactory.SetLayoutElement(help.gameObject, minHeight: 28, flexibleHeight: 0);
-
-            GameObject aircraftRow = UIFactory.CreateHorizontalGroup(ContentRoot, "AircraftRow", true, false,
-                true, true, 4, new Vector4(4, 3, 4, 3), default, TextAnchor.MiddleLeft);
-            UIFactory.CreateLabel(aircraftRow, "AircraftLabel", "Source aircraft", TextAnchor.MiddleLeft,
-                Color.white, true, 14);
-            GameObject dropdownObject = UIFactory.CreateDropdown(aircraftRow, "AircraftDropdown",
-                out aircraftDropdown, "Select aircraft", 14, OnAircraftChanged);
-            UIFactory.SetLayoutElement(dropdownObject, minHeight: 26, flexibleWidth: 999);
-
-            GameObject nameRow = UIFactory.CreateHorizontalGroup(ContentRoot, "NameRow", true, false,
-                true, true, 4, new Vector4(4, 3, 4, 3), default, TextAnchor.MiddleLeft);
-            UIFactory.CreateLabel(nameRow, "NameLabel", "New aircraft name", TextAnchor.MiddleLeft,
-                Color.white, true, 14);
-            nameInput = UIFactory.CreateInputField(nameRow, "NameInput", "Name for the copy");
-            UIFactory.SetLayoutElement(nameInput.Component.gameObject, minHeight: 26, flexibleWidth: 999);
-
-            GameObject buttonRow = UIFactory.CreateHorizontalGroup(ContentRoot, "ButtonRow", true, false,
-                true, true, 4, new Vector4(4, 3, 4, 3), default, TextAnchor.MiddleCenter);
-            ButtonRef refresh = UIFactory.CreateButton(buttonRow, "RefreshAircraft", "Refresh aircraft list");
-            refresh.OnClick += RefreshAircraftList;
-            ButtonRef duplicate = UIFactory.CreateButton(buttonRow, "DuplicateAircraft", "Create registered copy",
-                new Color(0.2f, 0.38f, 0.25f));
-            duplicate.OnClick += CreateDuplicate;
-            UIFactory.SetLayoutElement(refresh.Component.gameObject, minHeight: 28, minWidth: 145);
-            UIFactory.SetLayoutElement(duplicate.Component.gameObject, minHeight: 28, minWidth: 170);
-
             GameObject createdRow = UIFactory.CreateHorizontalGroup(ContentRoot, "CreatedRow", true, false,
                 true, true, 4, new Vector4(4, 3, 4, 3), default, TextAnchor.MiddleLeft);
             UIFactory.CreateLabel(createdRow, "CreatedLabel", "Created aircraft", TextAnchor.MiddleLeft, Color.white, true, 14);
@@ -99,7 +67,7 @@ namespace UnityExplorer.UI.Panels
         {
             bool wasEnabled = Enabled;
             base.SetActive(active);
-            if (active && !wasEnabled && aircraftDropdown != null)
+            if (active && !wasEnabled && createdDropdown != null)
                 RefreshAircraftList();
         }
 
@@ -116,41 +84,15 @@ namespace UnityExplorer.UI.Panels
 
         private void RefreshAircraftList()
         {
-            if (aircraftDropdown == null || refreshing)
+            if (createdDropdown == null || refreshing)
                 return;
 
             refreshing = true;
             try
             {
                 AircraftCatalog.TryLoadAvailable();
-                int previousIndex = aircraftDropdown.value - 1;
-                object previous = previousIndex >= 0 && previousIndex < aircraftDefinitions.Count
-                    ? aircraftDefinitions[previousIndex] : null;
-                aircraftDefinitions.Clear();
-                Type encyclopediaType = FindGameType("Encyclopedia");
-                object encyclopedia = encyclopediaType?.GetProperty("i", BindingFlags.Public | BindingFlags.Static)?.GetValue(null, null);
-                IList definitions = encyclopediaType?.GetField("aircraft", BindingFlags.Public | BindingFlags.Instance)?.GetValue(encyclopedia) as IList;
-                List<string> options = new() { "Select aircraft" };
-                if (definitions != null)
-                {
-                    foreach (object definition in definitions)
-                    {
-                        if (definition == null)
-                            continue;
-                        aircraftDefinitions.Add(definition);
-                        options.Add(GetString(definition, "unitName", "Unnamed aircraft"));
-                    }
-                }
-
-                aircraftDropdown.ClearOptions();
-                aircraftDropdown.AddOptions(options);
-                int restoredIndex = previous == null ? -1 : aircraftDefinitions.IndexOf(previous);
-                aircraftDropdown.value = restoredIndex + 1;
-                aircraftDropdown.RefreshShownValue();
                 RefreshCreatedList();
-                statusText.text = definitions == null
-                    ? "Encyclopedia is not loaded yet. Refresh after entering a scene."
-                    : $"Loaded {aircraftDefinitions.Count} aircraft; {createdAircraft.Count} saved copies.";
+                statusText.text = $"Loaded {createdAircraft.Count} saved aircraft copies.";
             }
             catch (Exception ex)
             {
@@ -162,41 +104,11 @@ namespace UnityExplorer.UI.Panels
             }
         }
 
-        private void OnAircraftChanged(int index)
+        internal void OnAircraftCreated(AircraftCatalog.Entry entry)
         {
-            if (refreshing || index <= 0 || index > aircraftDefinitions.Count || nameInput == null)
-                return;
-            nameInput.Text = GetString(aircraftDefinitions[index - 1], "unitName", "Aircraft") + " Copy";
-        }
-
-        private void CreateDuplicate()
-        {
-            try
-            {
-                int selected = aircraftDropdown.value - 1;
-                if (selected < 0 || selected >= aircraftDefinitions.Count)
-                {
-                    statusText.text = "Select a source aircraft first.";
-                    return;
-                }
-
-                string newName = nameInput.Text?.Trim();
-                if (string.IsNullOrEmpty(newName))
-                {
-                    statusText.text = "Enter a name for the new aircraft.";
-                    return;
-                }
-
-                AircraftCatalog.Entry entry = AircraftCatalog.Create(aircraftDefinitions[selected], newName);
-                RefreshAircraftList();
-                SelectCreated(entry);
-                statusText.text = $"Created and saved '{newName}' ({entry.RegisteredKey}).";
-            }
-            catch (Exception ex)
-            {
-                statusText.text = "Could not register aircraft copy: " + (ex.InnerException?.Message ?? ex.Message);
-                ExplorerCore.LogError("Aircraft duplicator failed: " + ex);
-            }
+            RefreshAircraftList();
+            SelectCreated(entry);
+            statusText.text = "Created and saved " + entry.RegisteredKey;
         }
 
         private void RefreshCreatedList()
