@@ -210,9 +210,11 @@ namespace UnityExplorer.Runtime
             IList index = GetList(encyclopedia, "IndexLookup");
             Type unitType = FindType("Unit");
             FieldInfo unitDefinition = unitType?.GetField("definition", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            GameObject templatePrefab = entry.Prefabs?.Copy(AircraftPrefabCopies.AircraftField);
+            Component templateUnit = templatePrefab && unitType != null ? templatePrefab.GetComponent(unitType) : null;
             if (unitType != null && unitDefinition != null)
                 foreach (UnityEngine.Object unit in RuntimeHelper.FindObjectsOfTypeAll(unitType))
-                    if (unit && ReferenceEquals(unitDefinition.GetValue(unit), entry.Definition))
+                    if (unit && !ReferenceEquals(unit, templateUnit) && ReferenceEquals(unitDefinition.GetValue(unit), entry.Definition))
                         throw new InvalidOperationException("This aircraft is still in use by a unit. Remove that unit before deleting the aircraft.");
 
             // A failed file deletion must leave the registered aircraft intact.
