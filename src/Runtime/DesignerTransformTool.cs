@@ -35,6 +35,7 @@ namespace UnityExplorer.Runtime
         private readonly List<HistoryChange> redoHistory = new();
         private List<HistoryPose> dragBefore;
         private DesignerAircraftPreview preview;
+        private DesignerViewMode viewMode;
         private Transform selected;
         private Mode mode;
         private bool localSpace = true;
@@ -113,6 +114,7 @@ namespace UnityExplorer.Runtime
         internal void Initialize(DesignerAircraftPreview owner, GameObject overlay)
         {
             preview = owner ?? throw new ArgumentNullException(nameof(owner));
+            viewMode = new DesignerViewMode(preview);
             meshPicker = new DesignerMeshPicker(preview, meshReadback);
             CreateUI(overlay);
             CreateGizmos();
@@ -146,12 +148,28 @@ namespace UnityExplorer.Runtime
                     if (InputManager.GetKeyDown(KeyCode.Alpha2)) SetMode(1);
                     if (InputManager.GetKeyDown(KeyCode.Alpha3)) SetMode(2);
                     bool control = InputManager.GetKey(KeyCode.LeftControl) || InputManager.GetKey(KeyCode.RightControl);
-                    if (control && dragAxis < 0)
+                    bool alt = InputManager.GetKey(KeyCode.LeftAlt) || InputManager.GetKey(KeyCode.RightAlt);
+                    if (!control && dragAxis < 0 && InputManager.GetKeyDown(KeyCode.H))
+                    {
+                        if (alt)
+                        {
+                            viewMode.ShowAll();
+                            message = "Hidden parts shown";
+                        }
+                        else HideSelected();
+                    }
+                    if (alt && !control && dragAxis < 0 && InputManager.GetKeyDown(KeyCode.Z))
+                    {
+                        viewMode.SetXRay(!viewMode.XRay);
+                        message = viewMode.XRay ? "X-Ray on" : "X-Ray off";
+                    }
+                    if (control && !alt && dragAxis < 0)
                     {
                         if (InputManager.GetKeyDown(KeyCode.Z)) Undo();
                         else if (InputManager.GetKeyDown(KeyCode.Y)) Redo();
                     }
                 }
+                viewMode.Update();
                 if (!MouseInspector.Inspecting) HandleMouse();
                 DrawGizmos();
                 DrawSelection();
@@ -175,6 +193,18 @@ namespace UnityExplorer.Runtime
                 updateErrorReported = true;
                 UpdateStatus();
             }
+        }
+
+        private void HideSelected()
+        {
+            if (!selected) { message = "Select a part first"; return; }
+            string name = selected.name;
+            if (viewMode.Hide(selected) == 0) { message = "No renderers to hide"; return; }
+            pendingMeshPick = false;
+            lastMeshPickValid = false;
+            selected = null;
+            RebuildSelection();
+            message = "Hidden " + name + " (Alt+H to show)";
         }
 
         private void HandleMouse()
@@ -813,7 +843,8 @@ namespace UnityExplorer.Runtime
                         if (!float.IsNaN(area) && !float.IsInfinity(area) && TryPreviewPoint(normal, view, offset, out Vector3 point))
                         {
                             if (area > 0f) { liftSum += point * area; totalArea += area; }
-                            if (showAreas)
+                            bool hiddenPart = viewMode.IsHidden(view);
+                            if (showAreas && !hiddenPart)
                                 DrawVisualTarget(aeroTargets, ref usedAeroTargets, camera, point,
                                     new Color(0.25f, 0.95f, 0.55f), part, view, null);
                             Transform liftView = view;
@@ -821,16 +852,16 @@ namespace UnityExplorer.Runtime
                             if (liftView)
                             {
                                 Vector3 direction = liftView.up.normalized;
-                                if (showLift && area > 0f)
+                                if (showLift && !hiddenPart && area > 0f)
                                     DrawLiftArrow(camera, ref usedLines, point, direction, liftView.right, area);
-                                if (showAreas && GetCachedPlanform(part, view, liftView, point, out Vector3[] corners))
+                                if (showAreas && !hiddenPart && GetCachedPlanform(part, view, liftView, point, out Vector3[] corners))
                                 {
                                     DrawWingPlanform(camera, ref usedLines, corners);
                                 }
                             }
                         }
                     }
-                    if (showJoints && includedAero)
+                    if (showJoints && includedAero && !viewMode.IsHidden(view))
                         DrawPartJoints(camera, part, view, ref usedLines, ref usedJointTargets);
                 }
             }
@@ -1369,7 +1400,8 @@ namespace UnityExplorer.Runtime
                     break;
                 }
             }
-            status.text = message ?? (name + count + measurements + (preview.HasUnsavedChanges ? "  • Unsaved" : ""));
+            string visibility = viewMode != null && viewMode.XRay ? "  [X-Ray]" : "";
+            status.text = message ?? (name + count + measurements + visibility + (preview.HasUnsavedChanges ? "  • Unsaved" : ""));
         }
 
         private static bool PointerOverUI()
@@ -1387,6 +1419,7 @@ namespace UnityExplorer.Runtime
 
         private void OnDestroy()
         {
+            viewMode?.Dispose();
             if (selectionMaterial) UnityEngine.Object.Destroy(selectionMaterial);
             if (aeroOverlay) UnityEngine.Object.Destroy(aeroOverlay);
             if (aeroLineRoot) UnityEngine.Object.Destroy(aeroLineRoot);
