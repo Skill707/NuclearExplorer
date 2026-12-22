@@ -15,6 +15,22 @@ namespace UnityExplorer.Runtime
         private static readonly Vector3[] Axes = { Vector3.right, Vector3.up, Vector3.forward };
         private static readonly Color[] Colors = { new Color(1f, 0.25f, 0.25f), new Color(0.25f, 1f, 0.25f), new Color(0.25f, 0.55f, 1f) };
         private const int RingSegments = 64;
+        private const int HistoryLimit = 100;
+        private struct HistoryPose
+        {
+            internal Transform Transform;
+            internal Vector3 Position;
+            internal Quaternion Rotation;
+            internal Vector3 Scale;
+        }
+        private sealed class HistoryChange
+        {
+            internal List<HistoryPose> Before;
+            internal List<HistoryPose> After;
+        }
+        private readonly List<HistoryChange> undoHistory = new();
+        private readonly List<HistoryChange> redoHistory = new();
+        private List<HistoryPose> dragBefore;
         private DesignerAircraftPreview preview;
         private Transform selected;
         private Mode mode;
@@ -71,11 +87,18 @@ namespace UnityExplorer.Runtime
                         dragSelection.Restore();
                         preview.SyncTransforms();
                         dragAxis = -1;
+                        dragBefore = null;
                         message = "Transform cancelled";
                     }
                     if (InputManager.GetKeyDown(KeyCode.Alpha1)) SetMode(0);
                     if (InputManager.GetKeyDown(KeyCode.Alpha2)) SetMode(1);
                     if (InputManager.GetKeyDown(KeyCode.Alpha3)) SetMode(2);
+                    bool control = InputManager.GetKey(KeyCode.LeftControl) || InputManager.GetKey(KeyCode.RightControl);
+                    if (control && dragAxis < 0)
+                    {
+                        if (InputManager.GetKeyDown(KeyCode.Z)) Undo();
+                        else if (InputManager.GetKeyDown(KeyCode.Y)) Redo();
+                    }
                 }
                 if (!MouseInspector.Inspecting) HandleMouse();
                 DrawGizmos();
@@ -88,6 +111,8 @@ namespace UnityExplorer.Runtime
                 {
                     try { dragSelection.Restore(); preview.SyncTransforms(); }
                     catch (Exception restoreError) { ExplorerCore.LogWarning("Could not restore designer transforms: " + restoreError); }
+                    dragAxis = -1;
+                    dragBefore = null;
                 }
                 message = ex.InnerException?.Message ?? ex.Message;
                 if (!updateErrorReported) ExplorerCore.LogWarning("Designer tool: " + ex);
@@ -104,7 +129,12 @@ namespace UnityExplorer.Runtime
             if (dragAxis >= 0)
             {
                 if (InputManager.GetMouseButton(0)) ApplyDrag(mouse);
-                else dragAxis = -1;
+                else
+                {
+                    dragAxis = -1;
+                    RecordChange(dragBefore);
+                    dragBefore = null;
+                }
                 return;
             }
             hoverAxis = -1;
@@ -115,6 +145,7 @@ namespace UnityExplorer.Runtime
                 dragAxis = axis;
                 dragSelection = DesignerSelectionGroup.Create(preview, selected, connected);
                 dragSelection.Capture();
+                dragBefore = CaptureHistory();
                 dragMouse = mouse;
                 dragScreenDirection = direction;
                 dragFrame = AxisOrientation();
@@ -359,6 +390,12 @@ namespace UnityExplorer.Runtime
             ButtonRef save = UIFactory.CreateButton(toolbar, "SaveAircraft", "Save", new Color(0.2f, 0.38f, 0.25f));
             PositionButton(save, 502f, -4f, 103f, 26f);
             save.OnClick += () => Save();
+            ButtonRef undo = UIFactory.CreateButton(toolbar, "Undo", "Undo");
+            PositionButton(undo, 315f, -4f, 89f, 26f);
+            undo.OnClick += Undo;
+            ButtonRef redo = UIFactory.CreateButton(toolbar, "Redo", "Redo");
+            PositionButton(redo, 408f, -4f, 89f, 26f);
+            redo.OnClick += Redo;
 
             spaceButton = UIFactory.CreateButton(toolbar, "Space", "Local");
             PositionButton(spaceButton, 5f, -35f, 120f, 25f);
@@ -479,8 +516,10 @@ namespace UnityExplorer.Runtime
                 return;
             }
             DesignerSelectionGroup group = null;
+            List<HistoryPose> before = null;
             try
             {
+                before = CaptureHistory();
                 Vector3 desired = WithAxis(DisplayValues(row), axis, value);
                 group = DesignerSelectionGroup.Create(preview, selected, connected);
                 group.Capture();
@@ -497,9 +536,9 @@ namespace UnityExplorer.Runtime
                 }
                 else
                 {
-                    float before = AxisValue(DisplayValues(row), axis);
-                    if (Mathf.Abs(before) < 0.000001f) throw new InvalidOperationException("Cannot scale an axis from zero.");
-                    float factor = value / before;
+                    float previousScale = AxisValue(DisplayValues(row), axis);
+                    if (Mathf.Abs(previousScale) < 0.000001f) throw new InvalidOperationException("Cannot scale an axis from zero.");
+                    float factor = value / previousScale;
                     if (factor <= 0f) throw new InvalidOperationException("Scale cannot cross zero in this tool.");
                     Vector3 factors = WithAxis(Vector3.one, axis, factor);
                     group.Scale(factors, AxisOrientation(), GizmoPosition());
@@ -514,6 +553,7 @@ namespace UnityExplorer.Runtime
                     else DesignerSelectionGroup.SetWorldScale(selected, desired);
                 }
                 preview.SyncTransforms();
+                RecordChange(before);
                 message = null;
             }
             catch (Exception ex)
@@ -522,6 +562,72 @@ namespace UnityExplorer.Runtime
                 catch (Exception restoreError) { ExplorerCore.LogWarning("Could not restore designer transforms: " + restoreError); }
                 message = ex.InnerException?.Message ?? ex.Message;
                 ExplorerCore.LogWarning("Could not apply designer value: " + ex);
+            }
+        }
+
+        private List<HistoryPose> CaptureHistory()
+        {
+            var result = new List<HistoryPose>();
+            foreach (var pair in preview.MappedTransforms)
+            {
+                Transform target = pair.Key;
+                if (!target) throw new InvalidOperationException("An aircraft part was destroyed.");
+                result.Add(new HistoryPose { Transform = target, Position = target.localPosition,
+                    Rotation = target.localRotation, Scale = target.localScale });
+            }
+            return result;
+        }
+
+        private void RecordChange(List<HistoryPose> before)
+        {
+            if (before == null) return;
+            List<HistoryPose> after = CaptureHistory();
+            bool changed = false;
+            for (int i = 0; i < before.Count; i++)
+                if (before[i].Position != after[i].Position || before[i].Rotation != after[i].Rotation || before[i].Scale != after[i].Scale)
+                { changed = true; break; }
+            if (!changed) return;
+            undoHistory.Add(new HistoryChange { Before = before, After = after });
+            if (undoHistory.Count > HistoryLimit) undoHistory.RemoveAt(0);
+            redoHistory.Clear();
+        }
+
+        private void Undo() => ApplyHistory(undoHistory, redoHistory, true);
+        private void Redo() => ApplyHistory(redoHistory, undoHistory, false);
+
+        private void ApplyHistory(List<HistoryChange> source, List<HistoryChange> destination, bool undo)
+        {
+            if (dragAxis >= 0 || InputFieldFocused()) return;
+            if (source.Count == 0) { message = undo ? "Nothing to undo" : "Nothing to redo"; return; }
+            HistoryChange change = source[source.Count - 1];
+            List<HistoryPose> target = undo ? change.Before : change.After;
+            foreach (HistoryPose pose in target)
+                if (!pose.Transform) { message = "History unavailable: an aircraft part was destroyed."; return; }
+            List<HistoryPose> current = CaptureHistory();
+            try
+            {
+                RestoreHistory(target);
+                preview.SyncTransforms();
+                source.RemoveAt(source.Count - 1);
+                destination.Add(change);
+                message = undo ? "Undo" : "Redo";
+            }
+            catch (Exception ex)
+            {
+                try { RestoreHistory(current); preview.SyncTransforms(); }
+                catch (Exception restoreError) { ExplorerCore.LogWarning("Could not restore designer history: " + restoreError); }
+                message = "History failed: " + (ex.InnerException?.Message ?? ex.Message);
+                ExplorerCore.LogWarning("Could not apply designer history: " + ex);
+            }
+        }
+
+        private static void RestoreHistory(List<HistoryPose> poses)
+        {
+            foreach (HistoryPose pose in poses)
+            {
+                pose.Transform.localPosition = pose.Position;
+                pose.Transform.localRotation = pose.Rotation;
+                pose.Transform.localScale = pose.Scale;
             }
         }
 
