@@ -73,6 +73,10 @@ namespace UnityExplorer.Runtime
         private GameObject aeroLineRoot;
         private readonly List<LineRenderer> aeroLines = new();
         private readonly DesignerMeshReadback meshReadback = new();
+        private DesignerMeshPicker meshPicker;
+        private bool pendingMeshPick;
+        private Ray pendingMeshRay;
+        private float pendingMeshStarted;
         private readonly List<Vector2> aeroProjectionPoints = new();
         private sealed class WingPlanform
         {
@@ -105,6 +109,7 @@ namespace UnityExplorer.Runtime
         internal void Initialize(DesignerAircraftPreview owner, GameObject overlay)
         {
             preview = owner ?? throw new ArgumentNullException(nameof(owner));
+            meshPicker = new DesignerMeshPicker(preview, meshReadback);
             CreateUI(overlay);
             CreateGizmos();
             SetMode(0);
@@ -120,6 +125,11 @@ namespace UnityExplorer.Runtime
                 updateErrorReported = false;
                 if (!InputFieldFocused())
                 {
+                    if (pendingMeshPick && InputManager.GetKeyDown(KeyCode.Escape))
+                    {
+                        pendingMeshPick = false;
+                        message = "Selection cancelled";
+                    }
                     if (dragAxis >= 0 && InputManager.GetKeyDown(KeyCode.Escape))
                     {
                         dragSelection.Restore();
@@ -142,6 +152,7 @@ namespace UnityExplorer.Runtime
                 DrawGizmos();
                 DrawSelection();
                 meshReadback.Update();
+                ProcessMeshPick();
                 UpdateAeroOverlay();
                 UpdateValues();
                 UpdateStatus();
@@ -167,6 +178,7 @@ namespace UnityExplorer.Runtime
             Camera camera = Camera.main;
             if (!camera) return;
             Vector2 mouse = InputManager.MousePosition;
+            if (pendingMeshPick && InputManager.GetMouseButtonDown(0) && PointerOverUI()) pendingMeshPick = false;
             if (dragAxis >= 0)
             {
                 if (InputManager.GetMouseButton(0)) ApplyDrag(mouse);
@@ -197,14 +209,28 @@ namespace UnityExplorer.Runtime
                 dragRingRadius = Mathf.Max(1f, pixelLength);
                 return;
             }
-            Ray ray = camera.ScreenPointToRay(mouse);
-            if (Physics.Raycast(ray, out RaycastHit hit, 10000f) && hit.collider)
+            pendingMeshRay = camera.ScreenPointToRay(mouse);
+            pendingMeshStarted = Time.realtimeSinceStartup;
+            pendingMeshPick = true;
+            message = null;
+        }
+
+        private void ProcessMeshPick()
+        {
+            if (!pendingMeshPick) return;
+            if (MouseInspector.Inspecting) { pendingMeshPick = false; return; }
+            DesignerMeshPicker.Result result = meshPicker.Pick(pendingMeshRay, out Transform target);
+            if (result == DesignerMeshPicker.Result.Loading)
             {
-                Transform target = hit.collider.transform;
-                while (target && !preview.TryGetPrefabTransform(target, out _)) target = target.parent;
-                selected = target;
+                if (Time.realtimeSinceStartup - pendingMeshStarted > 15f)
+                { pendingMeshPick = false; message = "Mesh selection timed out."; }
+                else message = "Loading mesh for selection…";
+                return;
             }
-            else selected = null;
+            pendingMeshPick = false;
+            if (result == DesignerMeshPicker.Result.Unavailable)
+            { message = "Mesh data unavailable for selection."; return; }
+            selected = result == DesignerMeshPicker.Result.Hit ? target : null;
             RebuildSelection();
             message = null;
         }
@@ -865,6 +891,7 @@ namespace UnityExplorer.Runtime
         private void OpenVisualTarget(VisualTarget target)
         {
             if (!target.Part || !target.View || !preview.ContainsPrefabObject(target.Part)) return;
+            pendingMeshPick = false;
             selected = target.View;
             RebuildSelection();
             UIManager.ShowMenu = true;
@@ -1347,6 +1374,7 @@ namespace UnityExplorer.Runtime
             if (aeroLineRoot) UnityEngine.Object.Destroy(aeroLineRoot);
             if (markerSprite) UnityEngine.Object.Destroy(markerSprite);
             if (markerTexture) UnityEngine.Object.Destroy(markerTexture);
+            meshPicker?.Dispose();
             meshReadback.Dispose();
             if (gizmoRoot) UnityEngine.Object.Destroy(gizmoRoot);
             if (lineMaterial) UnityEngine.Object.Destroy(lineMaterial);

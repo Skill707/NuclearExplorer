@@ -10,11 +10,18 @@ namespace UnityExplorer.Runtime
             internal Mesh Mesh;
             internal object Buffer, Request;
             internal int Count, Stride, Offset, Format;
+            internal bool Indices;
+            internal IndexRange[] Ranges;
         }
+
+        private struct IndexRange { internal int Start, Count, BaseVertex; }
 
         private readonly Dictionary<Mesh, Vector3[]> cache = new();
         private readonly Queue<Mesh> queued = new();
+        private readonly Dictionary<Mesh, int[]> indexCache = new();
+        private readonly Queue<Mesh> indexQueued = new();
         private readonly List<Pending> pending = new();
+        private bool queueIndicesNext;
         private bool warningLogged;
         private const int MaxPending = 3;
         private const int MaxBytes = 64 * 1024 * 1024;
@@ -35,6 +42,32 @@ namespace UnityExplorer.Runtime
             return null;
         }
 
+        internal int[] GetTriangles(Mesh mesh)
+        {
+            if (!mesh) return null;
+            if (indexCache.TryGetValue(mesh, out int[] result)) return result;
+            indexCache.Add(mesh, null);
+            try
+            {
+                PropertyInfo readable = typeof(Mesh).GetProperty("isReadable", BindingFlags.Public | BindingFlags.Instance);
+                if (readable != null && (bool)readable.GetValue(mesh, null))
+                {
+                    var triangles = new List<int>();
+                    MethodInfo topology = typeof(Mesh).GetMethod("GetTopology", new[] { typeof(int) });
+                    for (int i = 0; i < mesh.subMeshCount; i++)
+                        if (topology == null || topology.Invoke(mesh, new object[] { i }).ToString() == "Triangles")
+                            triangles.AddRange(mesh.GetTriangles(i));
+                    return indexCache[mesh] = triangles.ToArray();
+                }
+                indexQueued.Enqueue(mesh);
+            }
+            catch (Exception ex) { Warn(ex); }
+            return null;
+        }
+
+        internal bool IsPending(Mesh mesh)
+            => mesh && (queued.Contains(mesh) || indexQueued.Contains(mesh) || pending.Any(job => job.Mesh == mesh));
+
         internal void Update()
         {
             for (int i = pending.Count - 1; i >= 0; i--)
@@ -50,16 +83,35 @@ namespace UnityExplorer.Runtime
                         .First(m => m.Name == "GetData" && m.IsGenericMethodDefinition).MakeGenericMethod(typeof(byte));
                     object native = getData.Invoke(job.Request, new object[] { 0 });
                     byte[] bytes = (byte[])native.GetType().GetMethod("ToArray", Type.EmptyTypes).Invoke(native, null);
-                    if (bytes.Length < job.Count * job.Stride) throw new InvalidOperationException("GPU mesh buffer is shorter than expected.");
-                    var vertices = new Vector3[job.Count];
-                    int elementSize = job.Format == 0 ? 4 : 2;
-                    for (int v = 0; v < vertices.Length; v++)
+                    if (job.Indices)
                     {
-                        int offset = v * job.Stride + job.Offset;
-                        vertices[v] = new Vector3(ReadNumber(bytes, offset, job.Format),
-                            ReadNumber(bytes, offset + elementSize, job.Format), ReadNumber(bytes, offset + 2 * elementSize, job.Format));
+                        var indices = new List<int>();
+                        foreach (IndexRange range in job.Ranges)
+                        {
+                            if ((long)(range.Start + range.Count) * job.Stride > bytes.Length)
+                                throw new InvalidOperationException("GPU index buffer is shorter than expected.");
+                            for (int n = 0; n < range.Count; n++)
+                            {
+                                int pos = (range.Start + n) * job.Stride;
+                                int value = job.Stride == 2 ? BitConverter.ToUInt16(bytes, pos) : checked((int)BitConverter.ToUInt32(bytes, pos));
+                                indices.Add(checked(value + range.BaseVertex));
+                            }
+                        }
+                        if (job.Mesh) indexCache[job.Mesh] = indices.ToArray();
                     }
-                    if (job.Mesh) cache[job.Mesh] = vertices;
+                    else
+                    {
+                        if (bytes.Length < job.Count * job.Stride) throw new InvalidOperationException("GPU mesh buffer is shorter than expected.");
+                        var vertices = new Vector3[job.Count];
+                        int elementSize = job.Format == 0 ? 4 : 2;
+                        for (int v = 0; v < vertices.Length; v++)
+                        {
+                            int offset = v * job.Stride + job.Offset;
+                            vertices[v] = new Vector3(ReadNumber(bytes, offset, job.Format),
+                                ReadNumber(bytes, offset + elementSize, job.Format), ReadNumber(bytes, offset + 2 * elementSize, job.Format));
+                        }
+                        if (job.Mesh) cache[job.Mesh] = vertices;
+                    }
                 }
                 catch (Exception ex) { Warn(ex); }
                 finally
@@ -73,13 +125,20 @@ namespace UnityExplorer.Runtime
                     }
                 }
             }
-            if (pending.Count >= MaxPending || queued.Count == 0) return;
-            Mesh mesh = queued.Dequeue();
+            if (pending.Count >= MaxPending || (queued.Count == 0 && indexQueued.Count == 0)) return;
+            bool readIndices = indexQueued.Count > 0 && (queued.Count == 0 || queueIndicesNext);
+            queueIndicesNext = !readIndices;
+            Mesh mesh = readIndices ? indexQueued.Dequeue() : queued.Dequeue();
             if (!mesh) return;
             object buffer = null;
             try
             {
                 Type meshType = typeof(Mesh);
+                if (readIndices)
+                {
+                    StartIndexReadback(mesh, meshType);
+                    return;
+                }
                 Type attributeType = meshType.Assembly.GetType("UnityEngine.Rendering.VertexAttribute")
                     ?? throw new NotSupportedException("Mesh vertex layout API is unavailable.");
                 object position = Enum.ToObject(attributeType, 0);
@@ -103,6 +162,48 @@ namespace UnityExplorer.Runtime
                 buffer = null;
             }
             catch (Exception ex) { Warn(ex); }
+            finally { (buffer as IDisposable)?.Dispose(); }
+        }
+
+        private void StartIndexReadback(Mesh mesh, Type meshType)
+        {
+            object buffer = null;
+            try
+            {
+                MethodInfo getSubMesh = meshType.GetMethod("GetSubMesh", new[] { typeof(int) })
+                    ?? throw new NotSupportedException("Mesh submesh metadata is unavailable.");
+                var ranges = new List<IndexRange>();
+                int maximum = 0;
+                for (int i = 0; i < mesh.subMeshCount; i++)
+                {
+                    object descriptor = getSubMesh.Invoke(mesh, new object[] { i });
+                    Type descriptorType = descriptor.GetType();
+                    if (descriptorType.GetProperty("topology").GetValue(descriptor, null).ToString() != "Triangles") continue;
+                    var range = new IndexRange {
+                        Start = (int)descriptorType.GetProperty("indexStart").GetValue(descriptor, null),
+                        Count = (int)descriptorType.GetProperty("indexCount").GetValue(descriptor, null),
+                        BaseVertex = (int)descriptorType.GetProperty("baseVertex").GetValue(descriptor, null)
+                    };
+                    if (range.Start < 0 || range.Count < 0 || range.Count % 3 != 0 || (long)range.Start + range.Count > int.MaxValue)
+                        throw new InvalidOperationException("Invalid submesh index range.");
+                    maximum = Math.Max(maximum, range.Start + range.Count);
+                    ranges.Add(range);
+                }
+                if (ranges.Count == 0) { indexCache[mesh] = new int[0]; return; }
+                int format = Convert.ToInt32(meshType.GetProperty("indexFormat").GetValue(mesh, null));
+                int indexSize = format == 0 ? 2 : format == 1 ? 4 : 0;
+                if (indexSize == 0 || (long)maximum * indexSize > MaxBytes) throw new NotSupportedException("Unsupported mesh index format or size.");
+                buffer = meshType.GetMethod("GetIndexBuffer", Type.EmptyTypes).Invoke(mesh, null);
+                if (buffer == null) throw new InvalidOperationException("Mesh index buffer is unavailable.");
+                Type readback = meshType.Assembly.GetType("UnityEngine.Rendering.AsyncGPUReadback")
+                    ?? throw new NotSupportedException("Async GPU readback is unavailable.");
+                MethodInfo requestMethod = readback.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                    .First(m => m.Name == "Request" && m.GetParameters().Length == 2 && m.GetParameters()[0].ParameterType.IsInstanceOfType(buffer));
+                object request = requestMethod.Invoke(null, new[] { buffer, null });
+                pending.Add(new Pending { Mesh = mesh, Buffer = buffer, Request = request, Indices = true,
+                    Stride = indexSize, Ranges = ranges.ToArray() });
+                buffer = null;
+            }
             finally { (buffer as IDisposable)?.Dispose(); }
         }
 
@@ -134,7 +235,9 @@ namespace UnityExplorer.Runtime
             }
             pending.Clear();
             queued.Clear();
+            indexQueued.Clear();
             cache.Clear();
+            indexCache.Clear();
         }
     }
 }
