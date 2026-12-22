@@ -1,5 +1,6 @@
 using UniverseLib.UI;
 using UniverseLib.UI.Models;
+using System.Collections;
 
 namespace UnityExplorer.Runtime
 {
@@ -18,6 +19,7 @@ namespace UnityExplorer.Runtime
         private static readonly List<CanvasState> hidden = new();
         private static GameObject overlay;
         private static bool active;
+        private static DesignerTransformTool tool;
         internal static DesignerAircraftPreview Preview { get; private set; }
 
         internal static void Enter(Component browser, AircraftCatalog.Entry aircraft)
@@ -50,6 +52,7 @@ namespace UnityExplorer.Runtime
         internal static void Exit()
         {
             active = false;
+            tool = null;
             Preview?.Destroy();
             Preview = null;
             foreach (CanvasState state in hidden)
@@ -64,6 +67,40 @@ namespace UnityExplorer.Runtime
             GameObject oldOverlay = overlay;
             overlay = null;
             if (oldOverlay) UnityEngine.Object.Destroy(oldOverlay);
+        }
+
+        private static void RequestExit()
+        {
+            Component browser = Preview?.Browser;
+            AircraftCatalog.Entry aircraft = Preview?.Aircraft;
+            if (Preview != null)
+            {
+                try { Preview.SyncTransforms(); }
+                catch (Exception ex) { ExplorerCore.LogError("Could not synchronize designer transforms: " + ex); return; }
+                if (Preview.HasUnsavedChanges && tool != null && !tool.Save()) return;
+            }
+            Exit();
+            try { RefreshEncyclopedia(browser, aircraft); }
+            catch (Exception ex) { ExplorerCore.LogError("Could not refresh Encyclopedia aircraft: " + ex); }
+        }
+
+        private static void RefreshEncyclopedia(Component browser, AircraftCatalog.Entry aircraft)
+        {
+            if (!browser || aircraft == null || !aircraft.Definition) return;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            Type type = browser.GetType();
+            IList list = type.GetField("browseList", flags)?.GetValue(browser) as IList;
+            FieldInfo indexField = type.GetField("index", flags);
+            if (list == null || indexField == null) throw new MissingMemberException("Encyclopedia aircraft selection.");
+            int index = (int)indexField.GetValue(browser);
+            if (index < 0 || index >= list.Count || !ReferenceEquals(list[index], aircraft.Definition)) return;
+            MethodInfo remove = type.GetMethod("RemoveUnit", flags, null, Type.EmptyTypes, null)
+                ?? throw new MissingMethodException("EncyclopediaBrowser.RemoveUnit");
+            MethodInfo spawn = type.GetMethods(flags).SingleOrDefault(method => method.Name == "SpawnAircraft" &&
+                method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType.IsInstanceOfType(aircraft.Definition))
+                ?? throw new MissingMethodException("EncyclopediaBrowser.SpawnAircraft");
+            remove.Invoke(browser, null);
+            spawn.Invoke(browser, new object[] { aircraft.Definition });
         }
 
         internal static void OverlayDestroyed(GameObject destroyed)
@@ -117,7 +154,9 @@ namespace UnityExplorer.Runtime
                 rect.sizeDelta = new Vector2(56f, 52f);
                 exit.ButtonText.fontSize = 15;
                 exit.ButtonText.raycastTarget = false;
-                exit.OnClick += Exit;
+                exit.OnClick += RequestExit;
+                tool = root.AddComponent<DesignerTransformTool>();
+                tool.Initialize(Preview, root);
                 return root;
             }
             catch { UnityEngine.Object.Destroy(root); throw; }

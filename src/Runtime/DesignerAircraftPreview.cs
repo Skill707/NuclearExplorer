@@ -6,6 +6,8 @@ namespace UnityExplorer.Runtime
     internal sealed class DesignerAircraftPreview
     {
         private readonly Dictionary<Transform, Transform> prefabTransforms = new();
+        private readonly Dictionary<Transform, Transform> previewTransforms = new();
+        private readonly Dictionary<Transform, TransformState> lastTransforms = new();
         private readonly List<ComponentState> hiddenComponents = new();
         private readonly HashSet<Component> hiddenSet = new();
         private readonly List<RigidbodyState> frozenBodies = new();
@@ -14,6 +16,20 @@ namespace UnityExplorer.Runtime
         private Component browser;
         private GameObject displayedAircraft;
         private float nextScan;
+        private AircraftCatalog.Entry entry;
+        private Vector3 initialRootPosition;
+        private Quaternion initialRootRotation;
+        private Vector3 initialRootScale;
+        private Vector3 initialPrefabPosition;
+        private Quaternion initialPrefabRotation;
+        private Vector3 initialPrefabScale;
+
+        private struct TransformState
+        {
+            internal Vector3 Position;
+            internal Quaternion Rotation;
+            internal Vector3 Scale;
+        }
 
         private sealed class ComponentState
         {
@@ -39,6 +55,9 @@ namespace UnityExplorer.Runtime
 
         internal GameObject PrefabRoot { get; private set; }
         internal GameObject PreviewRoot { get; private set; }
+        internal bool HasUnsavedChanges { get; private set; }
+        internal Component Browser => browser;
+        internal AircraftCatalog.Entry Aircraft => entry;
 
         internal bool TryGetPrefabTransform(Transform preview, out Transform prefab)
             => prefabTransforms.TryGetValue(preview, out prefab);
@@ -54,7 +73,7 @@ namespace UnityExplorer.Runtime
             GameObject displayed = field.GetValue(browser) as GameObject;
             if (!displayed) throw new InvalidOperationException("The Encyclopedia aircraft is unavailable.");
 
-            var result = new DesignerAircraftPreview { PrefabRoot = prefab, browser = browser, displayedAircraft = displayed };
+            var result = new DesignerAircraftPreview { PrefabRoot = prefab, browser = browser, displayedAircraft = displayed, entry = entry };
             try
             {
                 result.holder = new GameObject("NuclearExplorer_DesignerStaging");
@@ -66,7 +85,7 @@ namespace UnityExplorer.Runtime
                 if (!result.PreviewRoot) throw new InvalidOperationException("Could not create the designer aircraft.");
                 result.PreviewRoot.name = prefab.name + " [Designer]";
                 result.PreviewRoot.SetActive(false);
-                BuildMapping(result.PreviewRoot.transform, prefab.transform, result.prefabTransforms);
+                BuildMapping(result.PreviewRoot.transform, prefab.transform, result.prefabTransforms, result.previewTransforms);
                 var joints = new List<Component>();
                 var rigidbodies = new List<Component>();
                 result.PrepareStatic(result.PreviewRoot.transform, joints, rigidbodies);
@@ -82,6 +101,8 @@ namespace UnityExplorer.Runtime
                 result.PreviewRoot.transform.localScale = displayed.transform.lossyScale;
                 result.RefreshHiddenParts();
                 result.PreviewRoot.SetActive(true);
+                result.RestorePreviewHierarchy();
+                result.CaptureTransforms();
                 return result;
             }
             catch { result.Destroy(); throw; }
@@ -132,6 +153,102 @@ namespace UnityExplorer.Runtime
             PrefabRoot = null;
             PreviewRoot = null;
             prefabTransforms.Clear();
+            previewTransforms.Clear();
+            lastTransforms.Clear();
+            entry = null;
+        }
+
+        private void CaptureTransforms()
+        {
+            Transform previewRoot = PreviewRoot.transform;
+            Transform prefabRoot = PrefabRoot.transform;
+            initialRootPosition = previewRoot.position;
+            initialRootRotation = previewRoot.rotation;
+            initialRootScale = previewRoot.localScale;
+            initialPrefabPosition = prefabRoot.localPosition;
+            initialPrefabRotation = prefabRoot.localRotation;
+            initialPrefabScale = prefabRoot.localScale;
+            foreach (var pair in prefabTransforms) lastTransforms.Add(pair.Key, Capture(pair.Key));
+        }
+
+        private void RestorePreviewHierarchy()
+        {
+            foreach (var pair in prefabTransforms)
+            {
+                Transform preview = pair.Key;
+                Transform prefab = pair.Value;
+                if (!preview || !prefab || preview == PreviewRoot.transform) continue;
+                if (!prefab.parent || !previewTransforms.TryGetValue(prefab.parent, out Transform expectedParent) || !expectedParent)
+                    throw new InvalidOperationException("Cannot find the prefab parent for " + prefab.name + ".");
+                if (preview.parent != expectedParent) preview.SetParent(expectedParent, false);
+                preview.localPosition = prefab.localPosition;
+                preview.localRotation = prefab.localRotation;
+                preview.localScale = prefab.localScale;
+            }
+        }
+
+        internal void SyncTransforms()
+        {
+            foreach (var pair in prefabTransforms)
+            {
+                Transform preview = pair.Key;
+                Transform prefab = pair.Value;
+                if (!preview || !prefab) throw new InvalidOperationException("An aircraft object was destroyed; its transform cannot be saved.");
+                if (preview != PreviewRoot.transform)
+                {
+                    if (!prefab.parent || !previewTransforms.TryGetValue(prefab.parent, out Transform expectedParent) || !expectedParent)
+                        throw new InvalidOperationException("Cannot find the prefab parent for " + prefab.name + ".");
+                    if (preview.parent != expectedParent)
+                    {
+                        // Some game components detach parts when the preview becomes active.
+                        // Keep the editable view aligned with the prefab, without saving that detachment.
+                        TransformState previous = lastTransforms[preview];
+                        preview.SetParent(expectedParent, false);
+                        preview.localPosition = previous.Position;
+                        preview.localRotation = previous.Rotation;
+                        preview.localScale = previous.Scale;
+                    }
+                }
+                TransformState current = Capture(preview);
+                TransformState last = lastTransforms[preview];
+                if (current.Position == last.Position && current.Rotation == last.Rotation && current.Scale == last.Scale) continue;
+                if (preview == PreviewRoot.transform)
+                {
+                    prefab.localPosition = initialPrefabPosition + Quaternion.Inverse(initialRootRotation) * (preview.position - initialRootPosition);
+                    prefab.localRotation = initialPrefabRotation * (Quaternion.Inverse(initialRootRotation) * preview.rotation);
+                    prefab.localScale = new Vector3(ScaleRoot(initialPrefabScale.x, initialRootScale.x, preview.localScale.x),
+                        ScaleRoot(initialPrefabScale.y, initialRootScale.y, preview.localScale.y),
+                        ScaleRoot(initialPrefabScale.z, initialRootScale.z, preview.localScale.z));
+                }
+                else
+                {
+                    prefab.localPosition = preview.localPosition;
+                    prefab.localRotation = preview.localRotation;
+                    prefab.localScale = preview.localScale;
+                }
+                lastTransforms[preview] = current;
+                HasUnsavedChanges = true;
+            }
+        }
+
+        internal void Save()
+        {
+            SyncTransforms();
+            AircraftCatalog.Save(entry);
+            HasUnsavedChanges = false;
+        }
+
+        private static TransformState Capture(Transform transform)
+            => new TransformState { Position = transform.localPosition, Rotation = transform.localRotation, Scale = transform.localScale };
+
+        private static float ScaleRoot(float prefab, float initial, float current)
+        {
+            if (Mathf.Abs(initial) < 0.000001f)
+            {
+                if (Mathf.Abs(current) < 0.000001f) return prefab;
+                throw new InvalidOperationException("Cannot scale an aircraft root with a zero initial scale.");
+            }
+            return prefab * current / initial;
         }
 
         internal void Update()
@@ -230,11 +347,13 @@ namespace UnityExplorer.Runtime
         private static Type FindType(string name)
             => AppDomain.CurrentDomain.GetAssemblies().Select(assembly => assembly.GetType(name, false)).FirstOrDefault(type => type != null);
 
-        private static void BuildMapping(Transform preview, Transform prefab, Dictionary<Transform, Transform> result)
+        private static void BuildMapping(Transform preview, Transform prefab, Dictionary<Transform, Transform> result,
+            Dictionary<Transform, Transform> reverse)
         {
             if (preview.childCount != prefab.childCount) throw new InvalidOperationException("The prefab hierarchy changed while creating the designer view.");
             result.Add(preview, prefab);
-            for (int i = 0; i < preview.childCount; i++) BuildMapping(preview.GetChild(i), prefab.GetChild(i), result);
+            reverse.Add(prefab, preview);
+            for (int i = 0; i < preview.childCount; i++) BuildMapping(preview.GetChild(i), prefab.GetChild(i), result, reverse);
         }
 
         private void PrepareStatic(Transform node, List<Component> joints, List<Component> rigidbodies)
