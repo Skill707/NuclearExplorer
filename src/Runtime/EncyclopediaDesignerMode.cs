@@ -1,6 +1,9 @@
 using UniverseLib.UI;
 using UniverseLib.UI.Models;
 using System.Collections;
+using UnityExplorer.UI;
+using UnityExplorer.UI.Panels;
+using UniverseLib.UI.Panels;
 
 namespace UnityExplorer.Runtime
 {
@@ -21,6 +24,8 @@ namespace UnityExplorer.Runtime
         private static bool active;
         private static DesignerTransformTool tool;
         private static DesignerCamera designerCamera;
+        private static DesignerPanel panel;
+        private static bool menuWasOpen;
         internal static DesignerAircraftPreview Preview { get; private set; }
 
         internal static void Enter(Component browser, AircraftCatalog.Entry aircraft)
@@ -29,10 +34,13 @@ namespace UnityExplorer.Runtime
             if (!browser || aircraft == null) throw new InvalidOperationException("Select an aircraft copy first.");
             var canvases = FindEncyclopediaCanvases(browser);
             if (canvases.Count == 0) throw new InvalidOperationException("Encyclopedia UI canvas was not found.");
+            menuWasOpen = UIManager.ShowMenu;
 
             try
             {
                 Preview = DesignerAircraftPreview.Create(browser, aircraft);
+                UIManager.ShowMenu = true;
+                panel = new DesignerPanel(UIManager.UiBase);
                 overlay = CreateOverlay();
                 active = true;
                 foreach (Canvas canvas in canvases)
@@ -56,6 +64,8 @@ namespace UnityExplorer.Runtime
             if (designerCamera) designerCamera.Release();
             designerCamera = null;
             tool = null;
+            if (panel != null) { panel.Destroy(); panel = null; }
+            if (!menuWasOpen) UIManager.ShowMenu = false;
             Preview?.Destroy();
             Preview = null;
             foreach (CanvasState state in hidden)
@@ -72,14 +82,19 @@ namespace UnityExplorer.Runtime
             if (oldOverlay) UnityEngine.Object.Destroy(oldOverlay);
         }
 
-        private static void RequestExit()
+        internal static void RequestExit()
         {
             Component browser = Preview?.Browser;
             AircraftCatalog.Entry aircraft = Preview?.Aircraft;
             if (Preview != null)
             {
-                try { Preview.SyncTransforms(); }
-                catch (Exception ex) { ExplorerCore.LogError("Could not synchronize designer transforms: " + ex); return; }
+                try { Preview.DiscardChanges(); }
+                catch (Exception ex)
+                {
+                    if (tool) tool.ReportError("Could not discard changes: " + (ex.InnerException?.Message ?? ex.Message));
+                    ExplorerCore.LogError("Could not discard designer changes: " + ex);
+                    return;
+                }
             }
             Exit();
             try { RefreshEncyclopedia(browser, aircraft); }
@@ -107,7 +122,10 @@ namespace UnityExplorer.Runtime
 
         internal static void OverlayDestroyed(GameObject destroyed)
         {
-            if (active && ReferenceEquals(overlay, destroyed)) Exit();
+            if (!active || !ReferenceEquals(overlay, destroyed)) return;
+            try { Preview?.DiscardChanges(); }
+            catch (Exception ex) { ExplorerCore.LogError("Could not discard designer changes: " + ex); }
+            Exit();
         }
 
         private static List<Canvas> FindEncyclopediaCanvases(Component browser)
@@ -158,13 +176,26 @@ namespace UnityExplorer.Runtime
                 exit.ButtonText.raycastTarget = false;
                 exit.OnClick += RequestExit;
                 tool = root.AddComponent<DesignerTransformTool>();
-                tool.Initialize(Preview, root);
+                tool.Initialize(Preview, panel.ContentRoot);
                 designerCamera = root.AddComponent<DesignerCamera>();
                 designerCamera.Initialize(Preview, tool);
                 return root;
             }
             catch { UnityEngine.Object.Destroy(root); throw; }
         }
+    }
+
+    internal sealed class DesignerPanel : PanelBase
+    {
+        public DesignerPanel(UIBase owner) : base(owner) { }
+        public override string Name => "Aircraft Designer";
+        public override int MinWidth => 620;
+        public override int MinHeight => 215;
+        public override Vector2 DefaultAnchorMin => new Vector2(0.25f, 0.05f);
+        public override Vector2 DefaultAnchorMax => new Vector2(0.75f, 0.35f);
+        protected override PanelDragger CreatePanelDragger() => new UEPanelDragger(this);
+        protected override void ConstructPanelContent() { }
+        protected override void OnClosePanelClicked() => EncyclopediaDesignerMode.RequestExit();
     }
 
     internal sealed class DesignerOverlayLifetime : MonoBehaviour

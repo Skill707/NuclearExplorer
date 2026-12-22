@@ -1,6 +1,7 @@
 using UnityEngine.EventSystems;
 using System.Globalization;
 using UnityExplorer.Inspectors;
+using UnityExplorer.UI;
 using UniverseLib.Input;
 using UniverseLib.UI;
 using UniverseLib.UI.Models;
@@ -343,13 +344,9 @@ namespace UnityExplorer.Runtime
         private void CreateUI(GameObject overlay)
         {
             GameObject toolbar = UIFactory.CreateUIObject("DesignerTools", overlay);
-            var rect = (RectTransform)toolbar.transform;
-            rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0f);
-            rect.pivot = new Vector2(0.5f, 0f);
-            rect.anchoredPosition = new Vector2(0f, 12f);
-            rect.sizeDelta = new Vector2(610f, 180f);
+            UIFactory.SetLayoutElement(toolbar, minWidth: 610, minHeight: 180, flexibleWidth: 9999, flexibleHeight: 9999);
             Image background = toolbar.AddComponent<Image>();
-            background.color = new Color(0.12f, 0.12f, 0.12f, 0.9f);
+            background.color = new Color(0.06f, 0.06f, 0.06f, 1f);
             string[] labels = { "Translate [1]", "Rotate [2]", "Scale [3]" };
             for (int i = 0; i < 3; i++)
             {
@@ -372,6 +369,18 @@ namespace UnityExplorer.Runtime
             selectionButton = UIFactory.CreateButton(toolbar, "Selection", "Selected");
             PositionButton(selectionButton, 253f, -35f, 120f, 25f);
             selectionButton.OnClick += () => { if (dragAxis >= 0) return; connected = !connected; RebuildSelection(); UpdateToggles(); };
+            ButtonRef inspect = UIFactory.CreateButton(toolbar, "InspectSelected", "Inspect");
+            PositionButton(inspect, 377f, -35f, 120f, 25f);
+            inspect.OnClick += () =>
+            {
+                if (!selected || !preview.TryGetPrefabTransform(selected, out Transform prefab) || !prefab)
+                {
+                    message = "Select an aircraft part first.";
+                    return;
+                }
+                UIManager.ShowMenu = true;
+                InspectorManager.Inspect(prefab.gameObject);
+            };
             UpdateToggles();
 
             string[] rowNames = { "Position", "Rotation", "Scale" };
@@ -543,6 +552,12 @@ namespace UnityExplorer.Runtime
             }
         }
 
+        internal void ReportError(string text)
+        {
+            message = text;
+            UpdateStatus();
+        }
+
         private void UpdateStatus()
         {
             if (!status) return;
@@ -570,4 +585,5 @@ namespace UnityExplorer.Runtime
             if (lineMaterial) UnityEngine.Object.Destroy(lineMaterial);
         }
     }
+
 }

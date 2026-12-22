@@ -54,7 +54,7 @@ namespace UnityExplorer.Runtime
             return root;
         }
 
-        internal static Dictionary<string, UnityEngine.Object> Read(XElement root, AircraftPrefabCopies prefabs, object parameters, UnityEngine.Object definition)
+        internal static Dictionary<string, UnityEngine.Object> Read(XElement root, AircraftPrefabCopies prefabs, object parameters, UnityEngine.Object definition, bool removeUntracked = false)
         {
             if (root == null) throw new InvalidDataException("Missing prefab snapshots.");
             if ((string)root.Attribute("version") != "1") throw new InvalidDataException("Unsupported prefab snapshot version.");
@@ -65,12 +65,14 @@ namespace UnityExplorer.Runtime
             var used = new HashSet<UnityEngine.Object>();
             var nodes = new List<Node>();
             var components = new List<ComponentRecord>();
+            var previousObjects = new List<UnityEngine.Object>();
             AircraftDataSerializer.AddPrefabObject(context, "aircraft:definition", definition);
             AircraftDataSerializer.AddPrefabObject(context, "aircraft:parameters", parameters as UnityEngine.Object);
 
             foreach (string fieldName in prefabs.Names.OrderBy(name => name, StringComparer.Ordinal))
             {
                 GameObject copy = prefabs.Copy(fieldName);
+                if (removeUntracked && copy) CollectObjects(copy.transform, previousObjects);
                 bool hasSnapshot = root.Elements("prefab").Any(p => (string)p.Attribute("field") == fieldName);
                 if (copy && hasSnapshot) CollectOriginObjects(copy.transform, prefabs, originalObjects);
                 GameObject original = prefabs.Original(fieldName);
@@ -112,12 +114,27 @@ namespace UnityExplorer.Runtime
                 if (pair.Value is Component component && component.gameObject && !used.Contains(component.gameObject)) continue;
                 UnityEngine.Object.Destroy(pair.Value);
             }
+            if (removeUntracked)
+                foreach (UnityEngine.Object value in previousObjects)
+                {
+                    if (!value || used.Contains(value) || value is Transform) continue;
+                    if (value is Component component && component.gameObject && !used.Contains(component.gameObject)) continue;
+                    UnityEngine.Object.Destroy(value);
+                }
             var exported = new Dictionary<string, UnityEngine.Object>();
             foreach (Node node in nodes)
                 if (AircraftPrefabCopies.IsExport(node.Id)) exported.Add(node.Id + ":gameObject", node.Transform.gameObject);
             foreach (ComponentRecord component in components)
                 if (AircraftPrefabCopies.IsExport(component.Id)) exported.Add(component.Id, component.Component);
             return exported;
+        }
+
+        private static void CollectObjects(Transform node, List<UnityEngine.Object> objects)
+        {
+            objects.Add(node.gameObject);
+            foreach (Component component in node.gameObject.GetComponents<Component>())
+                if (component) objects.Add(component);
+            for (int i = 0; i < node.childCount; i++) CollectObjects(node.GetChild(i), objects);
         }
 
         private static void CollectLive(Transform transform, string id, XElement parent, AircraftPrefabCopies prefabs,

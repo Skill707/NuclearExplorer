@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Xml.Linq;
 
 namespace UnityExplorer.Runtime
 {
@@ -17,6 +18,7 @@ namespace UnityExplorer.Runtime
         private GameObject displayedAircraft;
         private float nextScan;
         private AircraftCatalog.Entry entry;
+        private XElement savedPrefabSnapshot;
         private Vector3 initialRootPosition;
         private Quaternion initialRootRotation;
         private Vector3 initialRootScale;
@@ -124,6 +126,7 @@ namespace UnityExplorer.Runtime
                 result.PreviewRoot.SetActive(true);
                 result.RestorePreviewHierarchy();
                 result.CaptureTransforms();
+                result.savedPrefabSnapshot = AircraftPrefabSnapshot.Write(entry.Prefabs, entry.Parameters, entry.Definition);
                 return result;
             }
             catch { result.Destroy(); throw; }
@@ -255,7 +258,16 @@ namespace UnityExplorer.Runtime
         internal void Save()
         {
             SyncTransforms();
+            XElement snapshot = AircraftPrefabSnapshot.Write(entry.Prefabs, entry.Parameters, entry.Definition);
             AircraftCatalog.Save(entry);
+            savedPrefabSnapshot = snapshot;
+            HasUnsavedChanges = false;
+        }
+
+        internal void DiscardChanges()
+        {
+            if (entry == null || savedPrefabSnapshot == null) return;
+            AircraftPrefabSnapshot.Read(savedPrefabSnapshot, entry.Prefabs, entry.Parameters, entry.Definition, true);
             HasUnsavedChanges = false;
         }
 
