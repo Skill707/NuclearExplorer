@@ -83,10 +83,6 @@ namespace UnityExplorer.UI.Panels
 
             cellIndices[cell] = index;
             cell.Button.ButtonText.text = ToStringUtility.ToStringWithType(Items[index], typeof(object), false);
-
-            var root = UIManager.GetPanel(UIManager.Panels.Clipboard).TitleBar;
-            root.GetComponentInChildren<Text>().text = $"Clipboard: {Items.Count}";
-            Refresh();
         }
 
         private void OnEntryClicked(int index)
@@ -149,6 +145,11 @@ namespace UnityExplorer.UI.Panels
         
         private static void Refresh()
         {
+            if (instance != null && instance.TitleBar)
+            {
+                Text title = instance.TitleBar.GetComponentInChildren<Text>();
+                if (title) title.text = $"Clipboard: {Items.Count}";
+            }
             if (currentPasteLabel != null)
                 currentPasteLabel.text = Current == null
                     ? "not set"
