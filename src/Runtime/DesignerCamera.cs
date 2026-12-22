@@ -20,6 +20,34 @@ namespace UnityExplorer.Runtime
         private Vector3 target;
         private Vector2 previousMouse;
         private int dragButton = -1;
+        private Transform pendingFocus;
+
+        internal void Focus(Transform part)
+        {
+            if (!part) return;
+            pendingFocus = part;
+            if (manager && camera) ApplyPendingFocus();
+        }
+
+        private void ApplyPendingFocus()
+        {
+            if (!pendingFocus || !manager || !camera) return;
+            Vector3 center = pendingFocus.position;
+            Bounds bounds = new Bounds(center, Vector3.zero);
+            bool found = false;
+            foreach (Renderer renderer in pendingFocus.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!renderer || !renderer.gameObject.activeInHierarchy) continue;
+                if (!found) { bounds = renderer.bounds; found = true; } else bounds.Encapsulate(renderer.bounds);
+            }
+            if (found) center = bounds.center;
+            float radius = found ? Mathf.Max(0.5f, bounds.extents.magnitude) : 1f;
+            target = center;
+            float distance = Mathf.Clamp(radius / Mathf.Tan(camera.fieldOfView * Mathf.Deg2Rad * 0.5f) * 1.5f, 1f, 10000f);
+            manager.transform.position = center - manager.transform.forward * distance;
+            if (camera.orthographic) camera.orthographicSize = Mathf.Clamp(radius * 1.5f, 0.1f, 10000f);
+            pendingFocus = null;
+        }
 
         internal void Initialize(DesignerAircraftPreview aircraft, DesignerTransformTool transformTool)
         {
@@ -64,6 +92,7 @@ namespace UnityExplorer.Runtime
                 target = preview.PreviewRoot.transform.position;
                 previousMouse = InputManager.MousePosition;
             }
+            ApplyPendingFocus();
             Transform rig = manager.transform;
             Vector2 mouse = InputManager.MousePosition;
             Vector2 delta = mouse - previousMouse;

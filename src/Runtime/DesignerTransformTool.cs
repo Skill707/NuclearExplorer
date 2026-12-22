@@ -113,6 +113,7 @@ namespace UnityExplorer.Runtime
         private bool replayingHistory;
         internal bool IsDragging => dragAxis >= 0;
         internal bool IsTyping => InputFieldFocused();
+        internal Transform Selected => selected;
         internal Vector3 SelectedCenter => selected && selection != null ? selection.Center(selected) : preview.PreviewRoot.transform.position;
 
         internal void Initialize(DesignerAircraftPreview owner, GameObject overlay)
@@ -405,11 +406,36 @@ namespace UnityExplorer.Runtime
         internal void SelectInspectorTarget(object target)
         {
             if (dragAxis >= 0 || preview == null || !preview.TryGetInspectorPreviewTransform(target, out Transform view)) return;
+            SelectPreviewPart(view);
+        }
+
+        internal void SelectPreviewPart(Transform view)
+        {
+            if (dragAxis >= 0 || !view || preview == null || !preview.TryGetPrefabTransform(view, out _)) return;
             pendingMeshPick = false;
             lastMeshPickValid = false;
             selected = view;
             RebuildSelection();
             message = null;
+        }
+
+        internal bool IsPartHidden(Transform view) => viewMode != null && view && viewMode.IsHidden(view);
+
+        internal void TogglePartVisibility(Transform view)
+        {
+            if (dragAxis >= 0 || !view || viewMode == null) return;
+            if (viewMode.IsHidden(view)) viewMode.Show(view);
+            else if (viewMode.Hide(view) == 0) { message = "No renderers to hide"; return; }
+            if (selected && viewMode.IsHidden(selected)) { selected = null; RebuildSelection(); }
+            pendingMeshPick = false;
+            lastMeshPickValid = false;
+        }
+
+        internal void InspectPreviewPart(Transform view)
+        {
+            if (!view || preview == null || !preview.TryGetPrefabTransform(view, out Transform prefab) || !prefab) return;
+            UIManager.ShowMenu = true;
+            InspectorManager.Inspect(prefab.gameObject);
         }
 
         private void DrawGizmos()

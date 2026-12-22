@@ -1,0 +1,268 @@
+using System.Collections;
+using UnityExplorer.UI;
+using UnityExplorer.UI.Panels;
+using UniverseLib.UI;
+using UniverseLib.UI.Models;
+using UniverseLib.UI.ObjectPool;
+using UniverseLib.UI.Panels;
+using UniverseLib.UI.Widgets.ScrollView;
+
+namespace UnityExplorer.Runtime
+{
+    /// <summary>A virtualized, searchable view of the current designer preview.</summary>
+    internal sealed class DesignerHierarchy : MonoBehaviour, ICellPoolDataSource<DesignerHierarchyCell>
+    {
+        private struct Row
+        {
+            internal Transform Part;
+            internal int Depth;
+            internal bool HasChildren;
+        }
+
+        private DesignerAircraftPreview preview;
+        private DesignerTransformTool tool;
+        private DesignerCamera cameraController;
+        private readonly List<Row> rows = new();
+        private readonly HashSet<Transform> expanded = new();
+        private ScrollPool<DesignerHierarchyCell> scroll;
+        private DesignerHierarchyPanel panel;
+        private GameObject body;
+        private string filter = "";
+        private int treeHash;
+        private float nextRefresh;
+        private bool ready;
+
+        public int ItemCount => rows.Count;
+
+        internal void Initialize(DesignerAircraftPreview owner, DesignerTransformTool transformTool, DesignerCamera camera)
+        {
+            preview = owner;
+            tool = transformTool;
+            cameraController = camera;
+            expanded.Add(preview.PreviewRoot.transform);
+
+            if (UIManager.UiBase == null || !UIManager.UiBase.Panels.PanelHolder)
+                throw new InvalidOperationException("UnityExplorer UI canvas is unavailable.");
+            panel = new DesignerHierarchyPanel(UIManager.UiBase);
+            body = UIFactory.CreateUIObject("HierarchyBody", panel.ContentRoot);
+            UIFactory.SetLayoutElement(body, flexibleWidth: 9999, flexibleHeight: 9999, minHeight: 100);
+            panel.Body = body;
+            body.AddComponent<Image>().color = new Color(0.075f, 0.075f, 0.075f, 0.97f);
+            InputFieldRef search = UIFactory.CreateInputField(body, "Search", "Search parts...");
+            SetRect(search.Transform, new Vector2(0f, 1f), Vector2.one, new Vector2(6f, -34f), new Vector2(-6f, -5f));
+            search.Component.textComponent.fontSize = 14;
+            search.OnValueChanged += value => { filter = value?.Trim() ?? ""; Rebuild(true); };
+
+            scroll = UIFactory.CreateScrollPool<DesignerHierarchyCell>(body, "Parts", out GameObject scrollRoot, out _, new Color(0.09f, 0.09f, 0.09f));
+            SetRect((RectTransform)scrollRoot.transform, Vector2.zero, Vector2.one, new Vector2(4f, 4f), new Vector2(-4f, -39f));
+            Rebuild(false);
+            scroll.Initialize(this);
+            StartCoroutine(ReadyAfterLayout());
+        }
+
+        private static void SetRect(RectTransform rect, Vector2 min, Vector2 max, Vector2 offsetMin, Vector2 offsetMax)
+        {
+            rect.anchorMin = min; rect.anchorMax = max;
+            rect.offsetMin = offsetMin; rect.offsetMax = offsetMax;
+        }
+
+        private IEnumerator ReadyAfterLayout()
+        {
+            yield return null;
+            yield return null;
+            yield return null;
+            ready = true;
+            Rebuild(true);
+        }
+
+        private void Update()
+        {
+            if (!ready || panel == null || panel.Collapsed || preview == null || !preview.PreviewRoot || Time.unscaledTime < nextRefresh) return;
+            nextRefresh = Time.unscaledTime + 0.6f;
+            Transform[] all = preview.PreviewRoot.GetComponentsInChildren<Transform>(true);
+            int currentHash = CalculateHash(all);
+            if (currentHash != treeHash) Rebuild(false, all);
+            else scroll.Refresh(true);
+        }
+
+        private static int CalculateHash(Transform[] all)
+        {
+            unchecked
+            {
+                int hash = 17;
+                foreach (Transform node in all)
+                    if (node) { hash = hash * 31 + node.GetInstanceID(); hash = hash * 31 + node.childCount; hash = hash * 31 + (node.name?.GetHashCode() ?? 0); }
+                return hash;
+            }
+        }
+
+        private void Rebuild(bool jumpToTop, Transform[] all = null)
+        {
+            if (preview == null || !preview.PreviewRoot) return;
+            all = all ?? preview.PreviewRoot.GetComponentsInChildren<Transform>(true);
+            treeHash = CalculateHash(all);
+            var included = new HashSet<Transform>();
+            if (filter.Length > 0)
+            {
+                foreach (Transform node in all)
+                {
+                    if (!node || node.name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0 || !preview.TryGetPrefabTransform(node, out _)) continue;
+                    for (Transform ancestor = node; ancestor; ancestor = ancestor.parent)
+                    {
+                        included.Add(ancestor);
+                        if (ancestor == preview.PreviewRoot.transform) break;
+                    }
+                }
+            }
+            rows.Clear();
+            var pending = new Stack<Row>();
+            pending.Push(new Row { Part = preview.PreviewRoot.transform, Depth = 0 });
+            while (pending.Count > 0)
+            {
+                var item = pending.Pop();
+                Transform part = item.Part;
+                if (!part || !preview.TryGetPrefabTransform(part, out _) || (filter.Length > 0 && !included.Contains(part))) continue;
+                bool hasChildren = false;
+                for (int i = 0; i < part.childCount; i++)
+                    if (preview.TryGetPrefabTransform(part.GetChild(i), out _)) { hasChildren = true; break; }
+                rows.Add(new Row { Part = part, Depth = item.Depth, HasChildren = hasChildren });
+                if (filter.Length == 0 && !expanded.Contains(part)) continue;
+                for (int i = part.childCount - 1; i >= 0; i--) pending.Push(new Row { Part = part.GetChild(i), Depth = item.Depth + 1 });
+            }
+            if (ready) scroll.Refresh(true, jumpToTop);
+        }
+
+        public void OnCellBorrowed(DesignerHierarchyCell cell) => cell.Owner = this;
+
+        public void SetCell(DesignerHierarchyCell cell, int index)
+        {
+            if (index < 0 || index >= rows.Count) return;
+            Row row = rows[index];
+            cell.Index = index;
+            cell.Set(row.Part, row.Depth, row.HasChildren, filter.Length > 0 || expanded.Contains(row.Part),
+                tool && tool.Selected == row.Part, tool && tool.IsPartHidden(row.Part));
+        }
+
+        internal void Click(int index, int action)
+        {
+            if (index < 0 || index >= rows.Count || !tool) return;
+            Row row = rows[index];
+            if (!row.Part) return;
+            if (action == 0)
+            {
+                if (!row.HasChildren || filter.Length > 0) return;
+                if (!expanded.Add(row.Part)) expanded.Remove(row.Part);
+                Rebuild(false);
+            }
+            else if (action == 1) tool.SelectPreviewPart(row.Part);
+            else if (action == 2) tool.InspectPreviewPart(row.Part);
+            else if (action == 3) { tool.SelectPreviewPart(row.Part); if (cameraController) cameraController.Focus(row.Part); }
+            else if (action == 4) tool.TogglePartVisibility(row.Part);
+            if (ready) scroll.Refresh(true);
+        }
+
+        private void OnDestroy()
+        {
+            if (scroll != null)
+            {
+                foreach (DesignerHierarchyCell cell in scroll.CellPool)
+                {
+                    cell.Owner = null;
+                    Pool<DesignerHierarchyCell>.Return(cell);
+                }
+                scroll.CellPool.Clear();
+                scroll.Destroy();
+            }
+            if (panel != null) { panel.Destroy(); panel = null; }
+        }
+    }
+
+    internal sealed class DesignerHierarchyPanel : PanelBase
+    {
+        private float expandedHeight = 540f;
+        internal GameObject Body;
+        internal bool Collapsed { get; private set; }
+
+        internal DesignerHierarchyPanel(UIBase owner) : base(owner) { }
+        public override string Name => "Aircraft Hierarchy";
+        public override int MinWidth => 300;
+        public override int MinHeight => Collapsed ? 32 : 250;
+        public override Vector2 DefaultAnchorMin => new Vector2(0.02f, 0.92f);
+        public override Vector2 DefaultAnchorMax => DefaultAnchorMin;
+        protected override PanelDragger CreatePanelDragger() => new UEPanelDragger(this);
+        protected override void ConstructPanelContent() { }
+
+        public override void SetDefaultSizeAndPosition()
+        {
+            base.SetDefaultSizeAndPosition();
+            Rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 340f);
+            Rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, 540f);
+            EnsureValidPosition();
+            Dragger.OnEndResize();
+        }
+
+        protected override void OnClosePanelClicked()
+        {
+            if (!Body) return;
+            if (!Collapsed) expandedHeight = Mathf.Max(250f, Rect.rect.height);
+            Collapsed = !Collapsed;
+            Body.SetActive(!Collapsed);
+            Rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Collapsed ? 32f : expandedHeight);
+            Transform close = TitleBar.transform.Find("CloseHolder/CloseButton");
+            Text label = close ? close.GetComponentInChildren<Text>() : null;
+            if (label) label.text = Collapsed ? "+" : "—";
+            LayoutRebuilder.ForceRebuildLayoutImmediate(Rect);
+            Dragger.OnEndResize();
+        }
+    }
+
+    public sealed class DesignerHierarchyCell : ICell
+    {
+        internal DesignerHierarchy Owner;
+        internal int Index;
+        private ButtonRef fold, name, inspect, focus, visibility;
+        public float DefaultHeight => 27f;
+        public GameObject UIRoot { get; set; }
+        public RectTransform Rect { get; set; }
+        public bool Enabled => UIRoot.activeSelf;
+        public void Enable() => UIRoot.SetActive(true);
+        public void Disable() => UIRoot.SetActive(false);
+
+        public GameObject CreateContent(GameObject parent)
+        {
+            UIRoot = UIFactory.CreateHorizontalGroup(parent, "HierarchyRow", true, false, true, true, 2, default, new Color(0.11f, 0.11f, 0.11f));
+            Rect = UIRoot.GetComponent<RectTransform>();
+            UIFactory.SetLayoutElement(UIRoot, minWidth: 100, flexibleWidth: 9999, minHeight: 27, flexibleHeight: 0);
+            fold = MakeButton("Expand", "▸", 23, 0);
+            name = MakeButton("Name", "", 0, 1);
+            name.ButtonText.alignment = TextAnchor.MiddleLeft;
+            name.ButtonText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            name.ButtonText.verticalOverflow = VerticalWrapMode.Truncate;
+            name.ButtonText.supportRichText = false;
+            inspect = MakeButton("Inspect", "i", 26, 2);
+            focus = MakeButton("FocusCamera", "◉", 28, 3);
+            visibility = MakeButton("Visibility", "Hide", 42, 4);
+            UIRoot.SetActive(false);
+            return UIRoot;
+        }
+
+        private ButtonRef MakeButton(string objectName, string text, int width, int action)
+        {
+            ButtonRef button = UIFactory.CreateButton(UIRoot, objectName, text);
+            UIFactory.SetLayoutElement(button.Component.gameObject, minWidth: width, flexibleWidth: width == 0 ? 9999 : 0, minHeight: 25);
+            button.ButtonText.fontSize = 12;
+            button.OnClick += () => { if (Owner) Owner.Click(Index, action); };
+            return button;
+        }
+
+        internal void Set(Transform part, int depth, bool hasChildren, bool isExpanded, bool isSelected, bool isHidden)
+        {
+            fold.ButtonText.text = !hasChildren ? "" : isExpanded ? "▾" : "▸";
+            fold.Component.interactable = hasChildren;
+            name.ButtonText.text = new string(' ', Math.Min(depth, 12) * 2) + (part ? part.name : "");
+            name.ButtonText.color = isHidden ? new Color(0.6f, 0.6f, 0.6f) : Color.white;
+            RuntimeHelper.SetColorBlock(name.Component, isSelected ? new Color(0.2f, 0.4f, 0.3f) : new Color(0.18f, 0.18f, 0.18f));
+            visibility.ButtonText.text = isHidden ? "Show" : "Hide";
+        }
+    }
+}

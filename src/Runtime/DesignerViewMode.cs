@@ -22,8 +22,8 @@ namespace UnityExplorer.Runtime
             int count = 0;
             foreach (Renderer renderer in target.GetComponentsInChildren<Renderer>(true))
             {
-                if (!renderer || hidden.ContainsKey(renderer)) continue;
-                hidden.Add(renderer, renderer.enabled);
+                if (!renderer) continue;
+                if (!hidden.ContainsKey(renderer)) hidden.Add(renderer, renderer.enabled);
                 renderer.enabled = false;
                 count++;
             }
@@ -36,6 +36,20 @@ namespace UnityExplorer.Runtime
             for (Transform node = target; node; node = node.parent)
                 if (hiddenRoots.Contains(node)) return true;
             return false;
+        }
+
+        internal void Show(Transform target)
+        {
+            if (!target) return;
+            // An inherited hide must be removed at its source for this part to become visible.
+            for (Transform node = target; node; node = node.parent) hiddenRoots.Remove(node);
+            foreach (Renderer renderer in hidden.Keys.ToArray())
+            {
+                if (!renderer) { hidden.Remove(renderer); continue; }
+                if (IsHidden(renderer.transform)) continue;
+                if (!IsRemovedPreviewComponent(renderer)) renderer.enabled = hidden[renderer];
+                hidden.Remove(renderer);
+            }
         }
 
         internal void ShowAll()

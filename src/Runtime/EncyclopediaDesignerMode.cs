@@ -197,6 +197,7 @@ namespace UnityExplorer.Runtime
                 tool.Initialize(Preview, panel.ContentRoot);
                 designerCamera = root.AddComponent<DesignerCamera>();
                 designerCamera.Initialize(Preview, tool);
+                root.AddComponent<DesignerHierarchy>().Initialize(Preview, tool, designerCamera);
                 return root;
             }
             catch { UnityEngine.Object.Destroy(root); throw; }
