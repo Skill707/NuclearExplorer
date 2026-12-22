@@ -17,6 +17,8 @@ namespace UnityExplorer.Runtime
         private static readonly Color[] Colors = { new Color(1f, 0.25f, 0.25f), new Color(0.25f, 1f, 0.25f), new Color(0.25f, 0.55f, 1f) };
         private const int RingSegments = 64;
         private const int HistoryLimit = 100;
+        private static bool snappingEnabled;
+        private static readonly float[] snapSteps = { 0.1f, 15f, 0.1f };
         private struct HistoryPose
         {
             internal Transform Transform;
@@ -66,6 +68,8 @@ namespace UnityExplorer.Runtime
         private ButtonRef spaceButton;
         private ButtonRef pivotButton;
         private ButtonRef selectionButton;
+        private ButtonRef snapButton;
+        private readonly InputFieldRef[] snapInputs = new InputFieldRef[3];
         private readonly ButtonRef[] aeroButtons = new ButtonRef[4];
         private bool showMass, showLift, showAreas, showJoints;
         private bool selectedAeroOnly;
@@ -286,23 +290,23 @@ namespace UnityExplorer.Runtime
         {
             if (!selected) { dragAxis = -1; return; }
             float pixels = Vector2.Dot(mouse - dragMouse, dragScreenDirection);
-            bool snap = InputManager.GetKey(KeyCode.LeftControl) || InputManager.GetKey(KeyCode.RightControl);
+            bool snap = snappingEnabled || InputManager.GetKey(KeyCode.LeftControl) || InputManager.GetKey(KeyCode.RightControl);
             if (mode == Mode.Translate)
             {
                 float distance = pixels * dragUnitsPerPixel;
-                if (snap) distance = Mathf.Round(distance / 0.1f) * 0.1f;
+                if (snap) distance = Mathf.Round(distance / snapSteps[0]) * snapSteps[0];
                 dragSelection.Translate(dragWorldAxis * distance);
             }
             else if (mode == Mode.Rotate)
             {
                 float degrees = pixels / dragRingRadius * Mathf.Rad2Deg;
-                if (snap) degrees = Mathf.Round(degrees / 15f) * 15f;
+                if (snap) degrees = Mathf.Round(degrees / snapSteps[1]) * snapSteps[1];
                 dragSelection.Rotate(Quaternion.AngleAxis(degrees, dragWorldAxis), dragPivot);
             }
             else
             {
                 float factor = Mathf.Max(0.001f, 1f + pixels * dragUnitsPerPixel / Mathf.Max(0.0001f, dragGizmoSize));
-                if (snap) factor = Mathf.Max(0.001f, Mathf.Round(factor * 10f) / 10f);
+                if (snap) factor = Mathf.Max(0.001f, 1f + Mathf.Round((factor - 1f) / snapSteps[2]) * snapSteps[2]);
                 Vector3 scale = Vector3.one;
                 if (dragAxis == 0) scale.x = factor;
                 else if (dragAxis == 1) scale.y = factor;
@@ -604,7 +608,7 @@ namespace UnityExplorer.Runtime
         private void CreateUI(GameObject overlay)
         {
             GameObject toolbar = UIFactory.CreateUIObject("DesignerTools", overlay);
-            UIFactory.SetLayoutElement(toolbar, minWidth: 610, minHeight: 240, flexibleWidth: 9999, flexibleHeight: 9999);
+            UIFactory.SetLayoutElement(toolbar, minWidth: 610, minHeight: 270, flexibleWidth: 9999, flexibleHeight: 9999);
             Image background = toolbar.AddComponent<Image>();
             background.color = new Color(0.06f, 0.06f, 0.06f, 1f);
             string[] labels = { "Translate [1]", "Rotate [2]", "Scale [3]" };
@@ -694,9 +698,29 @@ namespace UnityExplorer.Runtime
             PositionRect((RectTransform)jointLabel.transform, 115f, 0f, 280f, 18f);
             parentLegend.raycastTarget = childLegend.raycastTarget = jointLabel.raycastTarget = false;
             jointLegend.SetActive(false);
+
+            snapButton = UIFactory.CreateButton(toolbar, "SnapToggle", "Snap");
+            PositionButton(snapButton, 5f, -205f, 90f, 25f);
+            snapButton.OnClick += () => { if (dragAxis >= 0) return; snappingEnabled = !snappingEnabled; UpdateSnapButton(); };
+            string[] snapNames = { "Move", "Angle°", "Scale×" };
+            for (int i = 0; i < snapNames.Length; i++)
+            {
+                int index = i;
+                float x = 103f + 155f * i;
+                Text label = UIFactory.CreateLabel(toolbar, "SnapLabel" + i, snapNames[i], TextAnchor.MiddleLeft, Color.white, true, 11);
+                PositionRect((RectTransform)label.transform, x, -205f, 52f, 25f);
+                label.raycastTarget = false;
+                InputFieldRef input = UIFactory.CreateInputField(toolbar, "SnapStep" + i, "step");
+                PositionRect(input.Transform, x + 53f, -205f, 88f, 25f);
+                input.Component.textComponent.fontSize = 12;
+                input.Text = snapSteps[i].ToString("G7", CultureInfo.InvariantCulture);
+                input.Component.GetOnEndEdit().AddListener(value => SetSnapStep(index, value));
+                snapInputs[i] = input;
+            }
+            UpdateSnapButton();
             status = UIFactory.CreateLabel(toolbar, "DesignerStatus", "Click an aircraft part", TextAnchor.MiddleLeft, Color.white, true, 12);
             var statusRect = (RectTransform)status.transform;
-            PositionRect(statusRect, 8f, -205f, 594f, 26f);
+            PositionRect(statusRect, 8f, -235f, 594f, 26f);
             status.raycastTarget = false;
         }
 
@@ -733,6 +757,29 @@ namespace UnityExplorer.Runtime
             if (spaceButton != null) spaceButton.ButtonText.text = localSpace ? "Local" : "Global";
             if (pivotButton != null) pivotButton.ButtonText.text = centerPivot ? "Center" : "Pivot";
             if (selectionButton != null) selectionButton.ButtonText.text = connected ? "Connected" : "Selected";
+        }
+
+        private void UpdateSnapButton()
+        {
+            if (snapButton == null) return;
+            RuntimeHelper.SetColorBlock(snapButton.Component,
+                snappingEnabled ? new Color(0.2f, 0.45f, 0.31f) : new Color(0.25f, 0.25f, 0.25f));
+        }
+
+        private void SetSnapStep(int index, string text)
+        {
+            if ((!float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) &&
+                 !float.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value)) ||
+                float.IsNaN(value) || float.IsInfinity(value) || value < 0.000001f || value > 1000000f)
+            {
+                message = "Snap step must be between 0.000001 and 1000000.";
+            }
+            else
+            {
+                snapSteps[index] = value;
+                message = null;
+            }
+            snapInputs[index].Text = snapSteps[index].ToString("G7", CultureInfo.InvariantCulture);
         }
 
         private void ToggleAero(int index)
