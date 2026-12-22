@@ -61,6 +61,27 @@ namespace UnityExplorer.Runtime
 
         internal bool TryGetPrefabTransform(Transform preview, out Transform prefab)
             => prefabTransforms.TryGetValue(preview, out prefab);
+        internal bool TryGetPreviewTransform(Transform prefab, out Transform preview)
+            => previewTransforms.TryGetValue(prefab, out preview);
+        internal IEnumerable<KeyValuePair<Transform, Transform>> MappedTransforms => prefabTransforms;
+
+        internal Vector3 LocalPosition(Transform target) => target == PreviewRoot.transform
+            ? initialPrefabPosition + Quaternion.Inverse(initialRootRotation) * (target.position - initialRootPosition)
+            : target.localPosition;
+        internal Quaternion LocalRotation(Transform target) => target == PreviewRoot.transform
+            ? initialPrefabRotation * (Quaternion.Inverse(initialRootRotation) * target.rotation)
+            : target.localRotation;
+        internal Vector3 LocalScale(Transform target) => target == PreviewRoot.transform
+            ? new Vector3(ScaleRoot(initialPrefabScale.x, initialRootScale.x, target.localScale.x),
+                ScaleRoot(initialPrefabScale.y, initialRootScale.y, target.localScale.y),
+                ScaleRoot(initialPrefabScale.z, initialRootScale.z, target.localScale.z))
+            : target.localScale;
+        internal Vector3 LocalPositionToWorld(Transform target, Vector3 value) => target == PreviewRoot.transform
+            ? initialRootPosition + initialRootRotation * (value - initialPrefabPosition)
+            : target.parent ? target.parent.TransformPoint(value) : value;
+        internal Quaternion LocalRotationToWorld(Transform target, Quaternion value) => target == PreviewRoot.transform
+            ? initialRootRotation * (Quaternion.Inverse(initialPrefabRotation) * value)
+            : target.parent ? target.parent.rotation * value : value;
 
         internal static DesignerAircraftPreview Create(Component browser, AircraftCatalog.Entry entry)
         {
