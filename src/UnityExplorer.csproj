@@ -55,7 +55,7 @@
     <Delete Files="@(PackageLeftover)" />
     <Move SourceFiles="$(PackageOut)$(AssemblyName).dll" DestinationFolder="$(PackageOut)$(PackageDir)" Condition="'$(PackageDir)' != ''" />
     <Move SourceFiles="$(PackageOut)$(UniverseLibDll)" DestinationFolder="$(PackageOut)$(PackageLibDir)" Condition="'$(PackageLibDir)' != ''" />
-    <ZipDirectory SourceDirectory="$(PackageOut)" DestinationFile="../Release/$(PackageName).zip" Overwrite="true" />
+    <ZipDirectory SourceDirectory="$(PackageOut)" DestinationFile="../Release/$(PackageName).zip" Overwrite="true" Condition="'$(CreateReleaseArchive)' != 'false'" />
   </Target>
 
   <ItemGroup>

@@ -47,6 +47,11 @@ public static class ExplorerCore
         Directory.CreateDirectory(ExplorerFolder);
         ConfigManager.Init(Loader.ConfigHandler);
 
+#if MONO
+        try { AircraftCatalog.Initialize(); }
+        catch (Exception ex) { LogWarning("Aircraft catalog initialization failed: " + ex); }
+#endif
+
         Universe.Init(ConfigManager.Startup_Delay_Time.Value, LateInit, Log, new()
         {
             Disable_EventSystem_Override = ConfigManager.Disable_EventSystem_Override.Value,
@@ -67,6 +72,10 @@ public static class ExplorerCore
     static void LateInit()
     {
         SceneHandler.Init();
+
+#if MONO
+        AircraftCatalog.TryLoadAvailable();
+#endif
 
         Log($"Creating UI...");
 
