@@ -208,7 +208,7 @@ namespace UnityExplorer.Runtime
         public DesignerPanel(UIBase owner) : base(owner) { }
         public override string Name => "Aircraft Designer";
         public override int MinWidth => 620;
-        public override int MinHeight => 270;
+        public override int MinHeight => 280;
         public override Vector2 DefaultAnchorMin => new Vector2(0.25f, 0.05f);
         public override Vector2 DefaultAnchorMax => new Vector2(0.75f, 0.35f);
         protected override PanelDragger CreatePanelDragger() => new UEPanelDragger(this);

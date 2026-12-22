@@ -67,6 +67,8 @@ namespace UnityExplorer.Runtime
         private ButtonRef selectionButton;
         private readonly ButtonRef[] aeroButtons = new ButtonRef[4];
         private bool showMass, showLift, showAreas, showJoints;
+        private bool selectedAeroOnly;
+        private ButtonRef aeroScopeButton;
         private GameObject aeroOverlay;
         private GameObject aeroLineRoot;
         private readonly List<LineRenderer> aeroLines = new();
@@ -529,7 +531,7 @@ namespace UnityExplorer.Runtime
         private void CreateUI(GameObject overlay)
         {
             GameObject toolbar = UIFactory.CreateUIObject("DesignerTools", overlay);
-            UIFactory.SetLayoutElement(toolbar, minWidth: 610, minHeight: 232, flexibleWidth: 9999, flexibleHeight: 9999);
+            UIFactory.SetLayoutElement(toolbar, minWidth: 610, minHeight: 240, flexibleWidth: 9999, flexibleHeight: 9999);
             Image background = toolbar.AddComponent<Image>();
             background.color = new Color(0.06f, 0.06f, 0.06f, 1f);
             string[] labels = { "Translate [1]", "Rotate [2]", "Scale [3]" };
@@ -605,19 +607,23 @@ namespace UnityExplorer.Runtime
                 aeroButtons[i] = button;
             }
             UpdateAeroButtons();
+            aeroScopeButton = UIFactory.CreateButton(toolbar, "AeroSelectedOnly", "Selected only");
+            PositionButton(aeroScopeButton, 5f, -178f, 140f, 22f);
+            aeroScopeButton.OnClick += () => { selectedAeroOnly = !selectedAeroOnly; UpdateAeroButtons(); };
+            UpdateAeroButtons();
             jointLegend = UIFactory.CreateUIObject("JointLegend", toolbar);
-            PositionRect((RectTransform)jointLegend.transform, 8f, -177f, 594f, 18f);
+            PositionRect((RectTransform)jointLegend.transform, 152f, -180f, 450f, 18f);
             Text parentLegend = UIFactory.CreateLabel(jointLegend, "Parent", "Parent →", TextAnchor.MiddleLeft, new Color(0.35f, 1f, 0.45f), true, 11);
-            PositionRect((RectTransform)parentLegend.transform, 0f, 0f, 70f, 18f);
+            PositionRect((RectTransform)parentLegend.transform, 0f, 0f, 65f, 18f);
             Text childLegend = UIFactory.CreateLabel(jointLegend, "Child", "Child", TextAnchor.MiddleLeft, new Color(1f, 0.65f, 0.15f), true, 11);
-            PositionRect((RectTransform)childLegend.transform, 75f, 0f, 55f, 18f);
-            Text jointLabel = UIFactory.CreateLabel(jointLegend, "Joint", "● Joint (click)  ·  grey: direction unknown", TextAnchor.MiddleLeft, new Color(0.85f, 0.55f, 1f), true, 11);
-            PositionRect((RectTransform)jointLabel.transform, 138f, 0f, 330f, 18f);
+            PositionRect((RectTransform)childLegend.transform, 65f, 0f, 48f, 18f);
+            Text jointLabel = UIFactory.CreateLabel(jointLegend, "Joint", "● Joint (click) · grey: unknown", TextAnchor.MiddleLeft, new Color(0.85f, 0.55f, 1f), true, 11);
+            PositionRect((RectTransform)jointLabel.transform, 115f, 0f, 280f, 18f);
             parentLegend.raycastTarget = childLegend.raycastTarget = jointLabel.raycastTarget = false;
             jointLegend.SetActive(false);
             status = UIFactory.CreateLabel(toolbar, "DesignerStatus", "Click an aircraft part", TextAnchor.MiddleLeft, Color.white, true, 12);
             var statusRect = (RectTransform)status.transform;
-            PositionRect(statusRect, 8f, -198f, 594f, 26f);
+            PositionRect(statusRect, 8f, -205f, 594f, 26f);
             status.raycastTarget = false;
         }
 
@@ -678,6 +684,18 @@ namespace UnityExplorer.Runtime
                 if (aeroButtons[i] != null)
                     RuntimeHelper.SetColorBlock(aeroButtons[i].Component,
                         values[i] ? new Color(0.2f, 0.45f, 0.31f) : new Color(0.25f, 0.25f, 0.25f));
+            if (aeroScopeButton != null)
+                RuntimeHelper.SetColorBlock(aeroScopeButton.Component,
+                    selectedAeroOnly ? new Color(0.2f, 0.45f, 0.31f) : new Color(0.25f, 0.25f, 0.25f));
+        }
+
+        private Component SelectedAeroPart()
+        {
+            if (!selected || aeroPartType == null || !preview.TryGetPrefabTransform(selected, out Transform source)) return null;
+            for (Transform node = source; node && preview.ContainsPrefabObject(node); node = node.parent)
+                foreach (Component part in node.GetComponents(aeroPartType))
+                    if (part && !preview.IsRemovedComponent(part)) return part;
+            return null;
         }
 
         private void EnsureAeroMetadata()
@@ -717,11 +735,12 @@ namespace UnityExplorer.Runtime
             if (!camera || !UIManager.UIRootRect) return;
             EnsureAeroMetadata();
             if (showJoints) EnsureJointMetadata();
+            Component selectedPart = selectedAeroOnly ? SelectedAeroPart() : null;
             nextPlanformPart = null;
             float earliestPlanform = float.PositiveInfinity;
             if (showAreas)
                 foreach (var candidate in wingPlanforms)
-                    if (candidate.Key && preview.ContainsPrefabObject(candidate.Key) && !preview.IsRemovedComponent(candidate.Key) &&
+                    if (candidate.Key && (!selectedAeroOnly || candidate.Key == selectedPart) && preview.ContainsPrefabObject(candidate.Key) && !preview.IsRemovedComponent(candidate.Key) &&
                         candidate.Value.NextUpdate <= Time.unscaledTime && candidate.Value.NextUpdate < earliestPlanform)
                     { nextPlanformPart = candidate.Key; earliestPlanform = candidate.Value.NextUpdate; }
             Vector3 massSum = Vector3.zero, liftSum = Vector3.zero;
@@ -742,7 +761,8 @@ namespace UnityExplorer.Runtime
                             TryPreviewPoint(center, view, Vector3.zero, out Vector3 point))
                         { massSum += point * mass; totalMass += mass; }
                     }
-                    if ((showLift || showAreas) && aeroPartType.IsInstanceOfType(part))
+                    bool includedAero = aeroPartType.IsInstanceOfType(part) && (!selectedAeroOnly || part == selectedPart);
+                    if ((showLift || showAreas) && includedAero)
                     {
                         float area = (float)wingAreaField.GetValue(part);
                         Transform normal = liftNormalField.GetValue(part) as Transform;
@@ -767,7 +787,7 @@ namespace UnityExplorer.Runtime
                             }
                         }
                     }
-                    if (showJoints && aeroPartType.IsInstanceOfType(part))
+                    if (showJoints && includedAero)
                         DrawPartJoints(camera, part, view, ref usedLines, ref usedJointTargets);
                 }
             }

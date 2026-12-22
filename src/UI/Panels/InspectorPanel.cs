@@ -1,5 +1,6 @@
 ﻿using UnityExplorer.Inspectors;
 using UniverseLib.UI;
+using UniverseLib.Input;
 
 namespace UnityExplorer.UI.Panels
 {
@@ -31,6 +32,11 @@ namespace UnityExplorer.UI.Panels
 
         public override void Update()
         {
+            if ((InputManager.GetKey(KeyCode.LeftControl) || InputManager.GetKey(KeyCode.RightControl)) &&
+                InputManager.GetKeyDown(KeyCode.W) && InspectorManager.ActiveInspector != null)
+            {
+                InspectorManager.ActiveInspector.CloseInspector();
+            }
             InspectorManager.Update();
         }
 
