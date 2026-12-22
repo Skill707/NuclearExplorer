@@ -75,7 +75,7 @@ namespace UnityExplorer.Inspectors
         GenericConstructorWidget genericConstructor;
 
         InputFieldRef filterInputField;
-        readonly List<Toggle> memberTypeToggles = new();
+        readonly Dictionary<MemberFilter, Toggle> memberTypeToggles = new();
         readonly Dictionary<BindingFlags, ButtonRef> scopeFilterButtons = new();
 
         public Dropdown PresetFiltersDropdown;
@@ -181,12 +181,13 @@ namespace UnityExplorer.Inspectors
 
             this.filterInputField.Text = string.Empty;
 
-            SetFilter(string.Empty, StaticOnly ? BindingFlags.Static : BindingFlags.Default);
+            SetFilter(string.Empty, StaticOnly ? BindingFlags.Static : BindingFlags.Instance);
             scopeFilterButtons[BindingFlags.Default].Component.gameObject.SetActive(!StaticOnly);
             scopeFilterButtons[BindingFlags.Instance].Component.gameObject.SetActive(!StaticOnly);
 
-            foreach (Toggle toggle in memberTypeToggles)
-                toggle.isOn = true;
+            memberFilter = MemberFilter.Property | MemberFilter.Field;
+            foreach (KeyValuePair<MemberFilter, Toggle> toggle in memberTypeToggles)
+                toggle.Value.isOn = (memberFilter & toggle.Key) != 0;
 
             refreshWanted = true;
         }
@@ -664,7 +665,7 @@ namespace UnityExplorer.Inspectors
 
             toggle.onValueChanged.AddListener((bool val) => { OnMemberTypeToggled(flag, val); });
 
-            memberTypeToggles.Add(toggle);
+            memberTypeToggles.Add(flag, toggle);
         }
     }
 }
