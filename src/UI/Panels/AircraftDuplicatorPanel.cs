@@ -45,8 +45,11 @@ namespace UnityExplorer.UI.Panels
             inspectDefinition.OnClick += () => InspectCreated(false);
             ButtonRef inspectParameters = UIFactory.CreateButton(inspectRow, "InspectParameters", "Inspect parameters");
             inspectParameters.OnClick += () => InspectCreated(true);
+            ButtonRef inspectPrefab = UIFactory.CreateButton(inspectRow, "InspectPrefab", "Inspect prefab");
+            inspectPrefab.OnClick += InspectCreatedPrefab;
             UIFactory.SetLayoutElement(inspectDefinition.Component.gameObject, minHeight: 28);
             UIFactory.SetLayoutElement(inspectParameters.Component.gameObject, minHeight: 28);
+            UIFactory.SetLayoutElement(inspectPrefab.Component.gameObject, minHeight: 28);
 
             GameObject manageRow = UIFactory.CreateHorizontalGroup(ContentRoot, "ManageRow", true, false,
                 true, true, 4, new Vector4(4, 3, 4, 3), default, TextAnchor.MiddleCenter);
@@ -145,6 +148,16 @@ namespace UnityExplorer.UI.Panels
             if (entry == null) { statusText.text = "Select a created aircraft first."; return; }
             InspectorManager.Inspect(parameters ? entry.Parameters : entry.Definition);
             statusText.text = "Edit fields in Inspector, then select Save changes.";
+        }
+
+        private void InspectCreatedPrefab()
+        {
+            AircraftCatalog.Entry entry = SelectedCreated();
+            if (entry == null) { statusText.text = "Select a created aircraft first."; return; }
+            GameObject prefab = entry.Prefabs?.Copy(AircraftPrefabCopies.AircraftField);
+            if (!prefab) { statusText.text = "Aircraft prefab is unavailable."; return; }
+            InspectorManager.Inspect(prefab);
+            statusText.text = "Edit the prefab in Inspector, then select Save changes.";
         }
 
         private void SaveCreated()

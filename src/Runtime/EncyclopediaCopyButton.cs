@@ -18,6 +18,7 @@ namespace UnityExplorer.Runtime
         private static ButtonRef copyButton;
         private static ButtonRef inspectDefinitionButton;
         private static ButtonRef inspectParametersButton;
+        private static ButtonRef inspectPrefabButton;
         private static Component currentBrowser;
         private static UnityEngine.Object selectedAircraft;
         private static bool installed;
@@ -68,7 +69,7 @@ namespace UnityExplorer.Runtime
             if (!titleParent) return;
 
             if (copyButton == null || !copyButton.Component || inspectDefinitionButton == null || !inspectDefinitionButton.Component ||
-                inspectParametersButton == null || !inspectParametersButton.Component || !ReferenceEquals(currentBrowser, browser) ||
+                inspectParametersButton == null || !inspectParametersButton.Component || inspectPrefabButton == null || !inspectPrefabButton.Component || !ReferenceEquals(currentBrowser, browser) ||
                 copyButton.Component.transform.parent != titleParent)
             {
                 if (copyButton != null && copyButton.Component)
@@ -77,15 +78,22 @@ namespace UnityExplorer.Runtime
                     UnityEngine.Object.Destroy(inspectDefinitionButton.Component.gameObject);
                 if (inspectParametersButton != null && inspectParametersButton.Component)
                     UnityEngine.Object.Destroy(inspectParametersButton.Component.gameObject);
+                if (inspectPrefabButton != null && inspectPrefabButton.Component)
+                    UnityEngine.Object.Destroy(inspectPrefabButton.Component.gameObject);
                 copyButton = CreateCardButton(titleParent, "NuclearExplorer_CreateAircraftCopy", "Copy", -160f, 56f,
                     new Color(0.22f, 0.3f, 0.28f, 0.95f));
                 inspectDefinitionButton = CreateCardButton(titleParent, "NuclearExplorer_InspectDefinition", "Inspect D", -104f, 54f,
                     new Color(0.25f, 0.25f, 0.25f, 0.95f));
                 inspectParametersButton = CreateCardButton(titleParent, "NuclearExplorer_InspectParameters", "Inspect P", -42f, 60f,
                     new Color(0.25f, 0.25f, 0.25f, 0.95f));
+                inspectPrefabButton = CreateCardButton(titleParent, "NuclearExplorer_InspectPrefab", "Inspect Prefab", -42f, 86f,
+                    new Color(0.25f, 0.25f, 0.25f, 0.95f));
+                // Place the extra button above the card so it does not overlap the title or description.
+                ((RectTransform)inspectPrefabButton.Component.transform).anchoredPosition = new Vector2(-42f, 26f);
                 copyButton.OnClick += CreateCopy;
                 inspectDefinitionButton.OnClick += () => InspectAircraft(false);
                 inspectParametersButton.OnClick += () => InspectAircraft(true);
+                inspectPrefabButton.OnClick += InspectPrefab;
                 currentBrowser = browser;
             }
 
@@ -95,6 +103,7 @@ namespace UnityExplorer.Runtime
             copyButton.Component.gameObject.SetActive(isAircraft);
             inspectDefinitionButton.Component.gameObject.SetActive(isAircraft);
             inspectParametersButton.Component.gameObject.SetActive(isAircraft);
+            inspectPrefabButton.Component.gameObject.SetActive(isAircraft);
             copyButton.Component.interactable = isAircraft && AircraftCatalog.FindByDefinition(selectedAircraft) == null;
             copyButton.ButtonText.text = "Copy";
             if (isAircraft)
@@ -102,7 +111,26 @@ namespace UnityExplorer.Runtime
                 copyButton.Component.transform.SetAsLastSibling();
                 inspectDefinitionButton.Component.transform.SetAsLastSibling();
                 inspectParametersButton.Component.transform.SetAsLastSibling();
+                inspectPrefabButton.Component.transform.SetAsLastSibling();
             }
+        }
+
+        private static void InspectPrefab()
+        {
+            if (!currentBrowser || !selectedAircraft) return;
+            try
+            {
+                IList list = browseListField.GetValue(currentBrowser) as IList;
+                int index = (int)indexField.GetValue(currentBrowser);
+                if (list == null || index < 0 || index >= list.Count || !ReferenceEquals(list[index], selectedAircraft))
+                    throw new InvalidOperationException("The displayed aircraft changed. Select it again.");
+                GameObject prefab = selectedAircraft.GetType().GetField("unitPrefab", BindingFlags.Public | BindingFlags.Instance)
+                    ?.GetValue(selectedAircraft) as GameObject;
+                if (!prefab) throw new InvalidOperationException("Aircraft prefab is unavailable.");
+                UIManager.ShowMenu = true;
+                InspectorManager.Inspect(prefab);
+            }
+            catch (Exception ex) { ExplorerCore.LogError("Could not inspect aircraft prefab: " + ex); }
         }
 
         private static ButtonRef CreateCardButton(RectTransform parent, string objectName, string text, float rightOffset, float width, Color color)
