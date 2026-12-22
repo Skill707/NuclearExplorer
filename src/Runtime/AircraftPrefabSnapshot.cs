@@ -33,7 +33,8 @@ namespace UnityExplorer.Runtime
 
             foreach (string fieldName in AircraftPrefabCopies.FieldNames)
             {
-                GameObject value = Field(parameters, fieldName).GetValue(parameters) as GameObject;
+                object owner = AircraftPrefabCopies.Owner(definition, parameters, fieldName);
+                GameObject value = Field(owner, fieldName).GetValue(owner) as GameObject;
                 GameObject copy = prefabs.Copy(fieldName);
                 if (value && value != copy)
                     throw new InvalidOperationException(fieldName + " must reference its own copy or be empty before saving.");
@@ -65,7 +66,8 @@ namespace UnityExplorer.Runtime
             foreach (string fieldName in AircraftPrefabCopies.FieldNames)
             {
                 GameObject copy = prefabs.Copy(fieldName);
-                if (copy) CollectOriginObjects(copy.transform, prefabs, originalObjects);
+                bool hasSnapshot = root.Elements("prefab").Any(p => (string)p.Attribute("field") == fieldName);
+                if (copy && hasSnapshot) CollectOriginObjects(copy.transform, prefabs, originalObjects);
                 GameObject original = prefabs.Original(fieldName);
                 if (original) CollectBaseline(original.transform, fieldName + ":0", context);
             }
@@ -73,18 +75,22 @@ namespace UnityExplorer.Runtime
             foreach (string fieldName in AircraftPrefabCopies.FieldNames)
             {
                 XElement prefab = root.Elements("prefab").SingleOrDefault(p => (string)p.Attribute("field") == fieldName)
-                    ?? throw new InvalidDataException("Missing prefab snapshot: " + fieldName);
+                    ?? (fieldName == AircraftPrefabCopies.AircraftField ? null : throw new InvalidDataException("Missing prefab snapshot: " + fieldName));
+                // Aircraft saved before unitPrefab support use their newly cloned source until saved again.
+                if (prefab == null) continue;
+                object owner = AircraftPrefabCopies.Owner(definition, parameters, fieldName);
                 bool present = bool.Parse((string)prefab.Attribute("present") ?? "false");
                 GameObject copy = prefabs.Copy(fieldName);
                 if (!present)
                 {
-                    Field(parameters, fieldName).SetValue(parameters, null);
+                    if (fieldName == AircraftPrefabCopies.AircraftField) throw new InvalidDataException("The aircraft prefab cannot be empty.");
+                    Field(owner, fieldName).SetValue(owner, null);
                     continue;
                 }
                 if (!copy) throw new InvalidDataException("Original prefab is unavailable: " + fieldName);
                 XElement data = prefab.Element("node") ?? throw new InvalidDataException("Missing prefab root: " + fieldName);
                 RestoreStructure(data, null, copy, originalObjects, used, nodes, components);
-                Field(parameters, fieldName).SetValue(parameters, copy);
+                Field(owner, fieldName).SetValue(owner, copy);
             }
 
             foreach (Node node in nodes)

@@ -107,7 +107,7 @@ namespace UnityExplorer.Runtime
                             AircraftDataSerializer.Read(root.Element("aircraftData") ?? throw new InvalidDataException("Missing aircraft data."),
                                 entry.Definition, entry.Parameters, source, sourceParameters);
                             SetParameters(entry.Definition, entry.Parameters);
-                            entry.Prefabs = AircraftPrefabCopies.Create(entry.Parameters, entry.Id);
+                            entry.Prefabs = AircraftPrefabCopies.Create(entry.Definition, entry.Parameters, entry.Id);
                             AircraftPrefabSnapshot.Read(root.Element("prefabCopies"), entry.Prefabs, entry.Parameters, entry.Definition);
                             Register(entry, source, encyclopedia);
                             entries.Add(entry);
@@ -154,7 +154,7 @@ namespace UnityExplorer.Runtime
                 entry.StorageDirectory = AircraftNativeStorage.CreateDirectoryPath(DirectoryPath, name, entry.Id);
                 Field(entry.Definition, "unitName").SetValue(entry.Definition, name);
                 Field(entry.Definition, "jsonKey").SetValue(entry.Definition, key);
-                entry.Prefabs = AircraftPrefabCopies.Create(entry.Parameters, entry.Id);
+                entry.Prefabs = AircraftPrefabCopies.Create(entry.Definition, entry.Parameters, entry.Id);
                 // Write first: a serialization failure must not leave a half-registered aircraft.
                 WriteEntry(entry, original);
                 try { Register(entry, original, encyclopedia); }
@@ -287,19 +287,26 @@ namespace UnityExplorer.Runtime
             {
                 foreach (string name in AircraftPrefabCopies.FieldNames)
                 {
-                    FieldInfo field = Field(entry.Parameters, name);
-                    GameObject value = field.GetValue(entry.Parameters) as GameObject;
+                    object owner = AircraftPrefabCopies.Owner(entry.Definition, entry.Parameters, name);
+                    FieldInfo field = Field(owner, name);
+                    GameObject value = field.GetValue(owner) as GameObject;
                     GameObject owned = entry.Prefabs.Copy(name);
                     if (value && value != owned)
                         throw new InvalidOperationException(name + " must reference this aircraft's prefab copy or be empty.");
+                    if (name == AircraftPrefabCopies.AircraftField && !value)
+                        throw new InvalidOperationException("The aircraft prefab cannot be empty.");
                     values.Add(name, value);
-                    field.SetValue(entry.Parameters, value ? entry.Prefabs.PreviousValue(name) : null);
+                    field.SetValue(owner, value ? entry.Prefabs.PreviousValue(name) : null);
                 }
                 data = AircraftDataSerializer.Write(entry.Definition, entry.Parameters, source, ParametersOf(source));
             }
             finally
             {
-                foreach (var pair in values) Field(entry.Parameters, pair.Key).SetValue(entry.Parameters, pair.Value);
+                foreach (var pair in values)
+                {
+                    object owner = AircraftPrefabCopies.Owner(entry.Definition, entry.Parameters, pair.Key);
+                    Field(owner, pair.Key).SetValue(owner, pair.Value);
+                }
             }
             XElement prefabData = AircraftPrefabSnapshot.Write(entry.Prefabs, entry.Parameters, entry.Definition);
             AircraftNativeStorage.Write(entry.StorageDirectory, entry.Id, entry.SourceKey, data, prefabData);

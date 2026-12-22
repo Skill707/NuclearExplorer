@@ -9,8 +9,9 @@ namespace UnityExplorer.Runtime
     {
         internal const string DefinitionFile = "AircraftDefinition.asset";
         internal const string ParametersFile = "AircraftParameters.asset";
-        private static readonly string[] PrefabFields = { "StatusDisplay", "HUDExtras", "physicalHUDExtras" };
-        private static readonly string[] Files = { DefinitionFile, ParametersFile, "StatusDisplay.prefab", "HUDExtras.prefab", "physicalHUDExtras.prefab" };
+        private static readonly string[] PrefabFields = AircraftPrefabCopies.FieldNames;
+        private static readonly string[] Files = { DefinitionFile, ParametersFile, "Aircraft.prefab", "StatusDisplay.prefab", "HUDExtras.prefab", "physicalHUDExtras.prefab" };
+        private static string PrefabFile(string field) => field == AircraftPrefabCopies.AircraftField ? "Aircraft.prefab" : field + ".prefab";
 
         internal static string CreateDirectoryPath(string root, string name, string id)
         {
@@ -41,7 +42,7 @@ namespace UnityExplorer.Runtime
             {
                 XElement prefab = prefabData.Elements("prefab").SingleOrDefault(p => (string)p.Attribute("field") == field)
                     ?? throw new InvalidDataException("Missing aircraft prefab: " + field);
-                contents.Add(field + ".prefab", UnityPrefabYamlCodec.WritePrefab(prefab));
+                contents.Add(PrefabFile(field), UnityPrefabYamlCodec.WritePrefab(prefab));
             }
 
             Directory.CreateDirectory(directory);
@@ -104,7 +105,12 @@ namespace UnityExplorer.Runtime
                 throw new InvalidDataException("Aircraft definition and parameters do not belong together.");
             var prefabs = new XElement("prefabCopies", new XAttribute("version", "1"));
             foreach (string field in PrefabFields)
-                prefabs.Add(UnityPrefabYamlCodec.ReadPrefab(File.ReadAllText(Path.Combine(directory, field + ".prefab")), field));
+            {
+                string path = Path.Combine(directory, PrefabFile(field));
+                // Aircraft saved by earlier releases do not yet have a unit prefab snapshot.
+                if (field == AircraftPrefabCopies.AircraftField && !File.Exists(path)) continue;
+                prefabs.Add(UnityPrefabYamlCodec.ReadPrefab(File.ReadAllText(path), field));
+            }
             return new XElement("nuclearExplorerAircraft", new XAttribute("version", "1"),
                 new XAttribute("id", definition.AircraftId), new XAttribute("sourceKey", definition.SourceKey),
                 new XElement("aircraftData", new XAttribute("version", "1"), definition.Data, parameters.Data), prefabs);
@@ -112,7 +118,7 @@ namespace UnityExplorer.Runtime
 
         internal static void Delete(string directory)
         {
-            // Only the five files owned by NuclearExplorer are removed; other files in the directory are preserved.
+            // Only files owned by NuclearExplorer are removed; other files in the directory are preserved.
             var backups = new Dictionary<string, string>();
             string transaction = Guid.NewGuid().ToString("N");
             try
