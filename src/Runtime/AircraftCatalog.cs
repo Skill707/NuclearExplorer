@@ -85,8 +85,10 @@ namespace UnityExplorer.Runtime
                     entries.Clear();
                     reportedFailures.Clear();
                     currentEncyclopedia = encyclopedia;
+                    PrefabCatalog.Reset();
                 }
 
+                PrefabCatalog.Load();
                 Directory.CreateDirectory(DirectoryPath);
                 foreach (string directory in Directory.GetDirectories(DirectoryPath).OrderBy(p => p, StringComparer.Ordinal))
                 {
@@ -103,12 +105,15 @@ namespace UnityExplorer.Runtime
                         entry.StorageDirectory = directory;
                         try
                         {
+                            XElement snapshot = root.Element("prefabCopies");
+                            entry.Prefabs = AircraftPrefabCopies.Create(entry.Definition, entry.Parameters, entry.Id);
+                            Dictionary<string, UnityEngine.Object> exportedReferences =
+                                AircraftPrefabSnapshot.Read(snapshot, entry.Prefabs, entry.Parameters, entry.Definition);
                             object sourceParameters = ParametersOf(source);
                             AircraftDataSerializer.Read(root.Element("aircraftData") ?? throw new InvalidDataException("Missing aircraft data."),
-                                entry.Definition, entry.Parameters, source, sourceParameters);
+                                entry.Definition, entry.Parameters, source, sourceParameters, exportedReferences);
                             SetParameters(entry.Definition, entry.Parameters);
-                            entry.Prefabs = AircraftPrefabCopies.Create(entry.Definition, entry.Parameters, entry.Id);
-                            AircraftPrefabSnapshot.Read(root.Element("prefabCopies"), entry.Prefabs, entry.Parameters, entry.Definition);
+                            Field(entry.Definition, AircraftPrefabCopies.AircraftField).SetValue(entry.Definition, entry.Prefabs.Copy(AircraftPrefabCopies.AircraftField));
                             Register(entry, source, encyclopedia);
                             entries.Add(entry);
                         }
@@ -192,6 +197,9 @@ namespace UnityExplorer.Runtime
             }
             InvalidateAircraftCache(GetEncyclopedia());
         }
+
+        internal static object SourceDefinition(Entry entry) => GetSource(entry.SourceKey);
+
 
         internal static void Delete(Entry entry)
         {
@@ -285,20 +293,18 @@ namespace UnityExplorer.Runtime
             XElement data;
             try
             {
-                foreach (string name in AircraftPrefabCopies.FieldNames)
+                foreach (string name in entry.Prefabs.Names.Where(name => !AircraftPrefabCopies.IsExport(name)))
                 {
                     object owner = AircraftPrefabCopies.Owner(entry.Definition, entry.Parameters, name);
                     FieldInfo field = Field(owner, name);
                     GameObject value = field.GetValue(owner) as GameObject;
                     GameObject owned = entry.Prefabs.Copy(name);
-                    if (value && value != owned)
-                        throw new InvalidOperationException(name + " must reference this aircraft's prefab copy or be empty.");
-                    if (name == AircraftPrefabCopies.AircraftField && !value)
-                        throw new InvalidOperationException("The aircraft prefab cannot be empty.");
+                    if (name == AircraftPrefabCopies.AircraftField && (!value || value != owned))
+                        throw new InvalidOperationException("The aircraft prefab must reference its own copy.");
                     values.Add(name, value);
-                    field.SetValue(owner, value ? entry.Prefabs.PreviousValue(name) : null);
+                    if (value && value == owned) field.SetValue(owner, entry.Prefabs.PreviousValue(name));
                 }
-                data = AircraftDataSerializer.Write(entry.Definition, entry.Parameters, source, ParametersOf(source));
+                data = AircraftDataSerializer.Write(entry.Definition, entry.Parameters, source, ParametersOf(source), entry.Prefabs);
             }
             finally
             {

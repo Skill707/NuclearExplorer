@@ -2,6 +2,7 @@ using System.Collections;
 using System.Globalization;
 using System.Runtime.Serialization;
 using System.Xml.Linq;
+using UnityExplorer.Runtime;
 
 namespace UnityExplorer.Helpers
 {
@@ -68,19 +69,23 @@ namespace UnityExplorer.Helpers
         internal static XElement WritePrefabValue(object value, Context context) => WriteValue(value, context);
         internal static object ReadPrefabValue(XElement value, Type type, Context context) => ReadValue(value, type, context);
 
-        internal static XElement Write(object definition, object parameters, object sourceDefinition, object sourceParameters)
+        internal static XElement Write(object definition, object parameters, object sourceDefinition, object sourceParameters, AircraftPrefabCopies prefabs)
         {
             var context = CreateContext(sourceDefinition, sourceParameters);
+            PrefabCatalog.AddReferences(context);
             return new XElement("aircraftData", new XAttribute("version", "1"),
                 WriteRoot("definition", definition, context, "aircraftParameters"),
                 WriteRoot("parameters", parameters, context, null));
         }
 
-        internal static void Read(XElement data, object definition, object parameters, object sourceDefinition, object sourceParameters)
+        internal static void Read(XElement data, object definition, object parameters, object sourceDefinition, object sourceParameters,
+            IDictionary<string, UnityEngine.Object> exportedReferences)
         {
             if ((string)data.Attribute("version") != "1")
                 throw new InvalidDataException("Unsupported aircraft data version.");
             var context = CreateContext(sourceDefinition, sourceParameters);
+            PrefabCatalog.AddReferences(context);
+            foreach (var pair in exportedReferences) AddPrefabObject(context, pair.Key, pair.Value);
             ReadMembers(Required(data, "definition"), definition, context, "aircraftParameters");
             ReadMembers(Required(data, "parameters"), parameters, context, null);
         }
@@ -160,6 +165,10 @@ namespace UnityExplorer.Helpers
             {
                 if (context.LocalObjects.TryGetValue(asset, out string localId))
                     return new XElement("local", new XAttribute("id", localId));
+                if (context.PrefabSerialization && asset is Material material &&
+                    !context.Baseline.ContainsKey(material) &&
+                    (material.name ?? string.Empty).EndsWith(" (Instance)", StringComparison.Ordinal))
+                    return PrefabMaterialData.Write(material, context);
                 var node = new XElement("asset", new XAttribute("type", type.AssemblyQualifiedName),
                     new XAttribute("description", AircraftResourceReference.Describe(asset)));
                 if (context.Baseline.TryGetValue(asset, out string path))
@@ -259,6 +268,7 @@ namespace UnityExplorer.Helpers
             Type type = Type.GetType((string)node.Attribute("type"), false);
             if (type == null || (!expected.IsAssignableFrom(type) && Nullable.GetUnderlyingType(expected) != type))
                 throw new InvalidDataException("Invalid or unavailable type: " + (string)node.Attribute("type"));
+            if (kind == "material") return PrefabMaterialData.Read(node, type, context);
             if (kind == "asset")
             {
                 if (!typeof(UnityEngine.Object).IsAssignableFrom(type)) throw new InvalidDataException("Invalid asset type.");
@@ -361,7 +371,7 @@ namespace UnityExplorer.Helpers
             if (type.FullName == "UnityEngine.LayerMask") return new[] { "value" };
             return null;
         }
-        private static bool IsSceneObject(UnityEngine.Object asset)
+        internal static bool IsSceneObject(UnityEngine.Object asset)
         {
             GameObject gameObject = asset as GameObject;
             if (!gameObject && asset is Component component) gameObject = component.gameObject;

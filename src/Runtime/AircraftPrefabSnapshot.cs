@@ -28,19 +28,23 @@ namespace UnityExplorer.Runtime
             var nodes = new List<Node>();
             var components = new List<ComponentRecord>();
             var context = AircraftDataSerializer.CreatePrefabContext();
+            if (!ReferenceEquals(prefabs, PrefabCatalog.Copies)) PrefabCatalog.AddReferences(context);
             AircraftDataSerializer.AddPrefabObject(context, "aircraft:definition", definition);
             AircraftDataSerializer.AddPrefabObject(context, "aircraft:parameters", parameters as UnityEngine.Object);
 
-            foreach (string fieldName in AircraftPrefabCopies.FieldNames)
+            foreach (string fieldName in prefabs.Names.OrderBy(name => name, StringComparer.Ordinal))
             {
-                object owner = AircraftPrefabCopies.Owner(definition, parameters, fieldName);
-                GameObject value = Field(owner, fieldName).GetValue(owner) as GameObject;
                 GameObject copy = prefabs.Copy(fieldName);
-                if (value && value != copy)
+                object owner = AircraftPrefabCopies.IsExport(fieldName) ? null : AircraftPrefabCopies.Owner(definition, parameters, fieldName);
+                GameObject value = owner == null || fieldName != AircraftPrefabCopies.AircraftField
+                    ? copy : Field(owner, fieldName).GetValue(owner) as GameObject;
+                if (fieldName == AircraftPrefabCopies.AircraftField && value && value != copy)
                     throw new InvalidOperationException(fieldName + " must reference its own copy or be empty before saving.");
                 var prefab = new XElement("prefab", new XAttribute("field", fieldName), new XAttribute("present", value ? "true" : "false"));
                 root.Add(prefab);
                 if (value) CollectLive(value.transform, fieldName + ":0", prefab, prefabs, nodes, components, context);
+                if (AircraftPrefabCopies.IsExport(fieldName))
+                    prefab.Element("node").SetAttributeValue("exportSource", prefabs.Source(fieldName));
                 GameObject original = prefabs.Original(fieldName);
                 if (original) CollectBaseline(original.transform, fieldName + ":0", context);
             }
@@ -50,12 +54,13 @@ namespace UnityExplorer.Runtime
             return root;
         }
 
-        internal static void Read(XElement root, AircraftPrefabCopies prefabs, object parameters, UnityEngine.Object definition)
+        internal static Dictionary<string, UnityEngine.Object> Read(XElement root, AircraftPrefabCopies prefabs, object parameters, UnityEngine.Object definition)
         {
-            if (root == null) return; // Existing aircraft files predate prefab snapshots.
+            if (root == null) throw new InvalidDataException("Missing prefab snapshots.");
             if ((string)root.Attribute("version") != "1") throw new InvalidDataException("Unsupported prefab snapshot version.");
 
             var context = AircraftDataSerializer.CreatePrefabContext();
+            if (!ReferenceEquals(prefabs, PrefabCatalog.Copies)) PrefabCatalog.AddReferences(context);
             var originalObjects = new Dictionary<string, UnityEngine.Object>();
             var used = new HashSet<UnityEngine.Object>();
             var nodes = new List<Node>();
@@ -63,7 +68,7 @@ namespace UnityExplorer.Runtime
             AircraftDataSerializer.AddPrefabObject(context, "aircraft:definition", definition);
             AircraftDataSerializer.AddPrefabObject(context, "aircraft:parameters", parameters as UnityEngine.Object);
 
-            foreach (string fieldName in AircraftPrefabCopies.FieldNames)
+            foreach (string fieldName in prefabs.Names.OrderBy(name => name, StringComparer.Ordinal))
             {
                 GameObject copy = prefabs.Copy(fieldName);
                 bool hasSnapshot = root.Elements("prefab").Any(p => (string)p.Attribute("field") == fieldName);
@@ -72,25 +77,22 @@ namespace UnityExplorer.Runtime
                 if (original) CollectBaseline(original.transform, fieldName + ":0", context);
             }
 
-            foreach (string fieldName in AircraftPrefabCopies.FieldNames)
+            foreach (string fieldName in prefabs.Names.OrderBy(name => name, StringComparer.Ordinal))
             {
                 XElement prefab = root.Elements("prefab").SingleOrDefault(p => (string)p.Attribute("field") == fieldName)
-                    ?? (fieldName == AircraftPrefabCopies.AircraftField ? null : throw new InvalidDataException("Missing prefab snapshot: " + fieldName));
-                // Aircraft saved before unitPrefab support use their newly cloned source until saved again.
-                if (prefab == null) continue;
-                object owner = AircraftPrefabCopies.Owner(definition, parameters, fieldName);
+                    ?? throw new InvalidDataException("Missing prefab snapshot: " + fieldName);
+                object owner = AircraftPrefabCopies.IsExport(fieldName) ? null : AircraftPrefabCopies.Owner(definition, parameters, fieldName);
                 bool present = bool.Parse((string)prefab.Attribute("present") ?? "false");
                 GameObject copy = prefabs.Copy(fieldName);
                 if (!present)
                 {
                     if (fieldName == AircraftPrefabCopies.AircraftField) throw new InvalidDataException("The aircraft prefab cannot be empty.");
-                    Field(owner, fieldName).SetValue(owner, null);
-                    continue;
+                    throw new InvalidDataException("Exported prefab cannot be empty.");
                 }
                 if (!copy) throw new InvalidDataException("Original prefab is unavailable: " + fieldName);
                 XElement data = prefab.Element("node") ?? throw new InvalidDataException("Missing prefab root: " + fieldName);
                 RestoreStructure(data, null, copy, originalObjects, used, nodes, components);
-                Field(owner, fieldName).SetValue(owner, copy);
+                if (owner != null) Field(owner, fieldName).SetValue(owner, copy);
             }
 
             foreach (Node node in nodes)
@@ -110,6 +112,12 @@ namespace UnityExplorer.Runtime
                 if (pair.Value is Component component && component.gameObject && !used.Contains(component.gameObject)) continue;
                 UnityEngine.Object.Destroy(pair.Value);
             }
+            var exported = new Dictionary<string, UnityEngine.Object>();
+            foreach (Node node in nodes)
+                if (AircraftPrefabCopies.IsExport(node.Id)) exported.Add(node.Id + ":gameObject", node.Transform.gameObject);
+            foreach (ComponentRecord component in components)
+                if (AircraftPrefabCopies.IsExport(component.Id)) exported.Add(component.Id, component.Component);
+            return exported;
         }
 
         private static void CollectLive(Transform transform, string id, XElement parent, AircraftPrefabCopies prefabs,
@@ -308,12 +316,28 @@ namespace UnityExplorer.Runtime
             if (component is Camera) names.AddRange(new[] { "fieldOfView", "orthographic", "orthographicSize", "nearClipPlane", "farClipPlane", "depth", "cullingMask" });
             if (component is AudioSource) names.AddRange(new[] { "clip", "volume", "pitch", "loop", "playOnAwake", "mute", "priority", "panStereo", "spatialBlend", "dopplerLevel", "minDistance", "maxDistance", "rolloffMode" });
             if (component is Light) names.AddRange(new[] { "color", "intensity", "range", "spotAngle", "type", "shadows", "cullingMask" });
+            if (IsType(component, "UnityEngine.MeshFilter")) names.Add("sharedMesh");
+            if (IsType(component, "UnityEngine.SkinnedMeshRenderer")) names.AddRange(new[] { "sharedMesh", "rootBone", "bones", "updateWhenOffscreen", "quality" });
+            if (IsType(component, "UnityEngine.Rigidbody")) names.AddRange(new[] { "mass", "drag", "angularDrag", "useGravity", "isKinematic", "interpolation", "collisionDetectionMode", "constraints" });
+            if (IsType(component, "UnityEngine.Collider")) names.AddRange(new[] { "enabled", "isTrigger", "sharedMaterial", "contactOffset" });
+            if (IsType(component, "UnityEngine.BoxCollider")) names.AddRange(new[] { "center", "size" });
+            if (IsType(component, "UnityEngine.SphereCollider")) names.AddRange(new[] { "center", "radius" });
+            if (IsType(component, "UnityEngine.CapsuleCollider")) names.AddRange(new[] { "center", "radius", "height", "direction" });
+            if (IsType(component, "UnityEngine.MeshCollider")) names.AddRange(new[] { "convex", "sharedMesh" });
+            if (IsType(component, "UnityEngine.Animator")) names.AddRange(new[] { "avatar", "runtimeAnimatorController", "applyRootMotion", "updateMode", "cullingMode" });
             foreach (string name in names.Distinct())
             {
                 PropertyInfo property = component.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
                 if (property != null && property.CanRead && property.CanWrite && property.GetIndexParameters().Length == 0)
                     yield return property;
             }
+        }
+
+        private static bool IsType(Component component, string fullName)
+        {
+            for (Type type = component.GetType(); type != null; type = type.BaseType)
+                if (type.FullName == fullName) return true;
+            return false;
         }
 
         private static void WriteProperty(XElement parent, string name, object value, AircraftDataSerializer.Context context)

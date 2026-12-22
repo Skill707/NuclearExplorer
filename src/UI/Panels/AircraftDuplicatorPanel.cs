@@ -19,8 +19,10 @@ namespace UnityExplorer.UI.Panels
         public override Vector2 DefaultAnchorMax => new(0.65f, 0.7f);
 
         private Dropdown createdDropdown;
+        private Dropdown prefabDropdown;
         private Text statusText;
         private readonly List<AircraftCatalog.Entry> createdAircraft = new();
+        private readonly List<GameObject> exportedPrefabs = new();
         private bool refreshing;
         private AircraftCatalog.Entry pendingDelete;
         private float pendingDeleteUntil;
@@ -36,7 +38,7 @@ namespace UnityExplorer.UI.Panels
                 true, true, 4, new Vector4(4, 3, 4, 3), default, TextAnchor.MiddleLeft);
             UIFactory.CreateLabel(createdRow, "CreatedLabel", "Created aircraft", TextAnchor.MiddleLeft, Color.white, true, 14);
             GameObject createdObject = UIFactory.CreateDropdown(createdRow, "CreatedDropdown", out createdDropdown,
-                "Select created aircraft", 14, _ => { pendingDelete = null; });
+                "Select created aircraft", 14, _ => { pendingDelete = null; RefreshPrefabs(); });
             UIFactory.SetLayoutElement(createdObject, minHeight: 26, flexibleWidth: 999);
 
             GameObject inspectRow = UIFactory.CreateHorizontalGroup(ContentRoot, "InspectRow", true, false,
@@ -50,6 +52,21 @@ namespace UnityExplorer.UI.Panels
             UIFactory.SetLayoutElement(inspectDefinition.Component.gameObject, minHeight: 28);
             UIFactory.SetLayoutElement(inspectParameters.Component.gameObject, minHeight: 28);
             UIFactory.SetLayoutElement(inspectPrefab.Component.gameObject, minHeight: 28);
+
+            GameObject prefabRow = UIFactory.CreateHorizontalGroup(ContentRoot, "PrefabRow", true, false,
+                true, true, 4, new Vector4(4, 3, 4, 3), default, TextAnchor.MiddleCenter);
+            GameObject prefabObject = UIFactory.CreateDropdown(prefabRow, "ExportedPrefabDropdown", out prefabDropdown,
+                "Select exported prefab", 14, _ => { });
+            UIFactory.SetLayoutElement(prefabObject, minHeight: 28, flexibleWidth: 999);
+            ButtonRef inspectExport = UIFactory.CreateButton(prefabRow, "InspectExportedPrefab", "Inspect");
+            inspectExport.OnClick += () => UseExportedPrefab(false);
+            ButtonRef copyExport = UIFactory.CreateButton(prefabRow, "CopyExportedPrefab", "Copy reference");
+            copyExport.OnClick += () => UseExportedPrefab(true);
+            ButtonRef saveExports = UIFactory.CreateButton(prefabRow, "SaveExportedPrefabs", "Save prefabs");
+            saveExports.OnClick += SaveSharedPrefabs;
+            UIFactory.SetLayoutElement(inspectExport.Component.gameObject, minHeight: 28);
+            UIFactory.SetLayoutElement(copyExport.Component.gameObject, minHeight: 28);
+            UIFactory.SetLayoutElement(saveExports.Component.gameObject, minHeight: 28);
 
             GameObject manageRow = UIFactory.CreateHorizontalGroup(ContentRoot, "ManageRow", true, false,
                 true, true, 4, new Vector4(4, 3, 4, 3), default, TextAnchor.MiddleCenter);
@@ -126,6 +143,7 @@ namespace UnityExplorer.UI.Panels
             createdDropdown.AddOptions(names);
             createdDropdown.value = selected == null ? 0 : createdAircraft.IndexOf(selected) + 1;
             createdDropdown.RefreshShownValue();
+            RefreshPrefabs();
         }
 
         private AircraftCatalog.Entry SelectedCreated()
@@ -133,6 +151,50 @@ namespace UnityExplorer.UI.Panels
             if (createdDropdown == null) return null;
             int index = createdDropdown.value - 1;
             return index >= 0 && index < createdAircraft.Count ? createdAircraft[index] : null;
+        }
+
+        internal static void RefreshSharedPrefabs()
+        {
+            var panel = UIManager.GetPanel<AircraftDuplicatorPanel>(UIManager.Panels.AircraftDuplicator);
+            panel?.RefreshPrefabs();
+        }
+
+        private void RefreshPrefabs()
+        {
+            if (prefabDropdown == null) return;
+            GameObject selected = SelectedPrefab();
+            exportedPrefabs.Clear();
+            exportedPrefabs.AddRange(PrefabCatalog.Prefabs);
+            var names = new List<string> { "Select exported prefab" };
+            names.AddRange(exportedPrefabs.Select(prefab => prefab.name));
+            prefabDropdown.ClearOptions();
+            prefabDropdown.AddOptions(names);
+            prefabDropdown.value = selected ? exportedPrefabs.IndexOf(selected) + 1 : 0;
+            prefabDropdown.RefreshShownValue();
+        }
+
+        private GameObject SelectedPrefab()
+        {
+            int index = prefabDropdown == null ? -1 : prefabDropdown.value - 1;
+            return index >= 0 && index < exportedPrefabs.Count ? exportedPrefabs[index] : null;
+        }
+
+        private void UseExportedPrefab(bool copy)
+        {
+            GameObject prefab = SelectedPrefab();
+            if (!prefab) { statusText.text = "Select an exported prefab first."; return; }
+            if (copy)
+            {
+                ClipboardPanel.Copy(prefab);
+                statusText.text = "Prefab copied. Paste it into a field, then select Save changes.";
+            }
+            else InspectorManager.Inspect(prefab);
+        }
+
+        private void SaveSharedPrefabs()
+        {
+            try { PrefabCatalog.Save(); statusText.text = "Saved shared prefabs."; }
+            catch (Exception ex) { statusText.text = "Could not save prefabs: " + (ex.InnerException?.Message ?? ex.Message); ExplorerCore.LogError(ex); }
         }
 
         private void SelectCreated(AircraftCatalog.Entry entry)

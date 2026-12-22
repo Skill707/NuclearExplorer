@@ -1,4 +1,5 @@
 ﻿using UnityExplorer.UI.Panels;
+using UnityExplorer.Runtime;
 using UniverseLib.UI;
 using UniverseLib.UI.Models;
 
@@ -211,6 +212,27 @@ namespace UnityExplorer.UI.Widgets
             ClipboardPanel.Copy(obj);
         }
 
+        void OnExportPrefabClicked()
+        {
+            try
+            {
+                ExplorerCore.Log("Prefab export: started for " + (Target ? Target.name : "<missing>"));
+                GameObject copy = PrefabCatalog.Export(Target);
+                ExplorerCore.Log("Prefab export: saved; copying reference to Clipboard.");
+                ClipboardPanel.Copy(copy);
+                ExplorerCore.Log("Prefab export: refreshing shared prefab list.");
+                AircraftDuplicatorPanel.RefreshSharedPrefabs();
+                Notification.ShowMessage("Prefab exported and copied to Clipboard.");
+                ExplorerCore.Log("Prefab export: finished.");
+            }
+            catch (Exception ex)
+            {
+                string message = ex.InnerException?.Message ?? ex.Message;
+                Notification.ShowMessage("Prefab export failed: " + message);
+                ExplorerCore.LogWarning("Prefab export failed: " + ex);
+            }
+        }
+
         void OnActiveSelfToggled(bool value)
         {
             Target.SetActive(value);
@@ -307,6 +329,10 @@ namespace UnityExplorer.UI.Widgets
             copyButton.ButtonText.color = Color.yellow;
             UIFactory.SetLayoutElement(copyButton.Component.gameObject, minHeight: 25, minWidth: 120);
             copyButton.OnClick += () => { OnCopyClicked(this.Target); };
+
+            ButtonRef exportButton = UIFactory.CreateButton(firstRow, "ExportPrefab", "Export Prefab", new Color(0.2f, 0.3f, 0.25f, 1));
+            UIFactory.SetLayoutElement(exportButton.Component.gameObject, minHeight: 25, minWidth: 110);
+            exportButton.OnClick += OnExportPrefabClicked;
 
             PathInput.Component.GetOnEndEdit().AddListener((string val) => { OnPathEndEdit(val); });
 
