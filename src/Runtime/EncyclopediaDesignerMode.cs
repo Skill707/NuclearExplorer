@@ -107,6 +107,14 @@ namespace UnityExplorer.Runtime
                 }
             }
             Exit();
+            RuntimeHelper.StartCoroutine(RefreshEncyclopediaNextFrame(browser, aircraft));
+        }
+
+        private static IEnumerator RefreshEncyclopediaNextFrame(Component browser, AircraftCatalog.Entry aircraft)
+        {
+            // Snapshot restoration schedules removed objects and components for destruction.
+            // Wait until Unity has destroyed them before the Encyclopedia clones the prefab.
+            yield return null;
             try { RefreshEncyclopedia(browser, aircraft); }
             catch (Exception ex) { ExplorerCore.LogError("Could not refresh Encyclopedia aircraft: " + ex); }
         }
