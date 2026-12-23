@@ -9,6 +9,7 @@ namespace UnityExplorer.Runtime
         private readonly Dictionary<Transform, Transform> prefabTransforms = new();
         private readonly Dictionary<Transform, Transform> previewTransforms = new();
         private readonly Dictionary<Transform, TransformState> lastTransforms = new();
+        private readonly Dictionary<Transform, BlenderRigBone> rigBones = new();
         private readonly Dictionary<object, Component> inspectorOwners = new();
         private readonly List<ComponentState> hiddenComponents = new();
         private readonly HashSet<Component> hiddenSet = new();
@@ -220,6 +221,8 @@ namespace UnityExplorer.Runtime
                     prefabTransforms.Add(pair.Key, pair.Value);
                     previewTransforms.Add(pair.Value, pair.Key);
                     lastTransforms.Add(pair.Key, Capture(pair.Key));
+                    BlenderRigBone bone = pair.Key.GetComponent<BlenderRigBone>();
+                    if (bone) rigBones.Add(pair.Key, bone);
                 }
                 view.SetActive(part.activeSelf);
                 MarkChanged();
@@ -227,7 +230,7 @@ namespace UnityExplorer.Runtime
             }
             catch
             {
-                foreach (var pair in added) { prefabTransforms.Remove(pair.Key); previewTransforms.Remove(pair.Value); lastTransforms.Remove(pair.Key); }
+                foreach (var pair in added) { prefabTransforms.Remove(pair.Key); previewTransforms.Remove(pair.Value); lastTransforms.Remove(pair.Key); rigBones.Remove(pair.Key); }
                 if (view) UnityEngine.Object.Destroy(view);
                 if (part) UnityEngine.Object.Destroy(part);
                 throw;
@@ -413,6 +416,7 @@ namespace UnityExplorer.Runtime
             prefabTransforms.Clear();
             previewTransforms.Clear();
             lastTransforms.Clear();
+            rigBones.Clear();
             inspectorOwners.Clear();
             entry = null;
         }
@@ -427,7 +431,12 @@ namespace UnityExplorer.Runtime
             initialPrefabPosition = prefabRoot.localPosition;
             initialPrefabRotation = prefabRoot.localRotation;
             initialPrefabScale = prefabRoot.localScale;
-            foreach (var pair in prefabTransforms) lastTransforms.Add(pair.Key, Capture(pair.Key));
+            foreach (var pair in prefabTransforms)
+            {
+                lastTransforms.Add(pair.Key, Capture(pair.Key));
+                BlenderRigBone bone = pair.Key.GetComponent<BlenderRigBone>();
+                if (bone) rigBones.Add(pair.Key, bone);
+            }
         }
 
         private void RestorePreviewHierarchy()
@@ -470,6 +479,24 @@ namespace UnityExplorer.Runtime
                 }
                 TransformState current = Capture(preview);
                 TransformState last = lastTransforms[preview];
+                rigBones.TryGetValue(preview, out BlenderRigBone bone);
+                if (bone)
+                {
+                    // IK drives every bone transform. Save the Control input separately from the solved pose.
+                    if (bone.isControl)
+                    {
+                        BlenderRigBone savedBone = prefab.GetComponent<BlenderRigBone>();
+                        if (!savedBone) throw new InvalidOperationException("The prefab Control bone is unavailable.");
+                        if (savedBone.inputRotation != bone.inputRotation || savedBone.restLocalRotation != bone.restLocalRotation)
+                        {
+                            savedBone.inputRotation = bone.inputRotation;
+                            savedBone.restLocalRotation = bone.restLocalRotation;
+                            HasUnsavedChanges = true;
+                        }
+                    }
+                    lastTransforms[preview] = current;
+                    continue;
+                }
                 if (current.Position == last.Position && current.Rotation == last.Rotation && current.Scale == last.Scale) continue;
                 if (preview == PreviewRoot.transform)
                 {
@@ -631,7 +658,7 @@ namespace UnityExplorer.Runtime
             foreach (Component component in node.gameObject.GetComponents<Component>())
             {
                 if (!component) continue;
-                if (component is Behaviour behaviour && !(component is Light) && !(component is Canvas))
+                if (component is Behaviour behaviour && !(component is Light) && !(component is Canvas) && !(component is BlenderRigLink))
                     behaviour.enabled = false;
                 if (IsType(component, "UnityEngine.Rigidbody"))
                 {

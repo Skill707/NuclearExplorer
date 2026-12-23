@@ -1,0 +1,17 @@
+LIBRARY NuclearExplorerIK
+EXPORTS
+IK_CreateSegment
+IK_FreeSegment
+IK_SetParent
+IK_SetTransform
+IK_SetLimit
+IK_SetStiffness
+IK_GetBasisChange
+IK_GetTranslationChange
+IK_CreateSolver
+IK_FreeSolver
+IK_SolverAddGoal
+IK_SolverAddGoalOrientation
+IK_SolverSetPoleVectorConstraint
+IK_SolverGetPoleAngle
+IK_Solve

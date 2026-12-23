@@ -62,10 +62,64 @@ def add_descendants(parent, obj, mesh_parent):
         add_descendants(parent, child, mesh_parent)
 
 
+def values(items):
+    return ' '.join(format(float(v), '.9g') for v in items)
+
+
+def matrix(value):
+    return values(value[row][column] for row in range(4) for column in range(4))
+
+
+def add_rig(result, obj):
+    if obj.pose.ik_solver != 'LEGACY':
+        raise ValueError('Only Blender standard IK is supported: ' + obj.pose.ik_solver)
+    if 'Control' not in obj.pose.bones:
+        raise ValueError('The armature needs a Control bone')
+    bpy.context.view_layer.update()
+    rig = ET.SubElement(result, 'rig', name=encode(obj.name), object_matrix=matrix(obj.matrix_world))
+    for pose in obj.pose.bones:
+        bone = pose.bone
+        if not bone.use_inherit_rotation or bone.inherit_scale != 'FULL':
+            raise ValueError('Unsupported bone inheritance on ' + bone.name)
+        node = ET.SubElement(rig, 'bone', name=encode(bone.name), parent=encode(bone.parent.name) if bone.parent else '',
+                             length=format(bone.length, '.9g'), rest=matrix(bone.matrix_local),
+                             basis=matrix(pose.matrix_basis), ik_stretch=format(pose.ik_stretch, '.9g'),
+                             ik_lock=values((int(pose.lock_ik_x), int(pose.lock_ik_y), int(pose.lock_ik_z))),
+                             ik_limit=values((int(pose.use_ik_limit_x), int(pose.use_ik_limit_y), int(pose.use_ik_limit_z))),
+                             ik_min=values((pose.ik_min_x, pose.ik_min_y, pose.ik_min_z)),
+                             ik_max=values((pose.ik_max_x, pose.ik_max_y, pose.ik_max_z)),
+                             ik_stiffness=values((pose.ik_stiffness_x, pose.ik_stiffness_y, pose.ik_stiffness_z)))
+        for constraint in pose.constraints:
+            if constraint.mute or constraint.influence == 0:
+                continue
+            if constraint.type == 'IK':
+                if constraint.target != obj or not constraint.subtarget or constraint.subtarget not in obj.pose.bones:
+                    raise ValueError('IK target must be a bone in the same armature: ' + bone.name)
+                if constraint.influence != 1:
+                    raise ValueError('Partial IK influence is not supported: ' + bone.name)
+                if constraint.pole_target and (constraint.pole_target != obj or constraint.pole_subtarget not in obj.pose.bones):
+                    raise ValueError('IK pole must be a bone in the same armature: ' + bone.name)
+                ET.SubElement(node, 'ik', target=encode(constraint.subtarget), chain=str(constraint.chain_count),
+                              iterations=str(constraint.iterations), tail=str(int(constraint.use_tail)),
+                              location=str(int(constraint.use_location)), rotation=str(int(constraint.use_rotation)),
+                              weight=format(constraint.weight, '.9g'), orientation_weight=format(constraint.orient_weight, '.9g'),
+                              pole=encode(constraint.pole_subtarget) if constraint.pole_target else '',
+                              pole_angle=format(constraint.pole_angle, '.9g'))
+            elif constraint.type == 'LIMIT_ROTATION':
+                if constraint.owner_space != 'LOCAL' or constraint.influence != 1:
+                    raise ValueError('Only full local rotation limits are supported: ' + bone.name)
+                ET.SubElement(node, 'limit_rotation',
+                              enabled=values((int(constraint.use_limit_x), int(constraint.use_limit_y), int(constraint.use_limit_z))),
+                              minimum=values((constraint.min_x, constraint.min_y, constraint.min_z)),
+                              maximum=values((constraint.max_x, constraint.max_y, constraint.max_z)))
+            else:
+                raise ValueError('Unsupported bone constraint ' + constraint.type + ' on ' + bone.name)
+
+
 if mode == 'list':
     for obj in sorted(bpy.data.objects, key=lambda item: item.name.casefold()):
-        if obj.type == 'MESH':
-            ET.SubElement(result, 'object', name=encode(obj.name))
+        if obj.type in ('MESH', 'ARMATURE'):
+            ET.SubElement(result, 'object', name=encode(obj.name), type=obj.type)
 elif mode == 'batch':
     names = base64.b64decode(args[1]).decode('utf-8').split('\0')
     for name in names:
@@ -88,6 +142,12 @@ elif mode in ('mesh', 'hierarchy'):
         add_mesh(result, obj, nearest_mesh_parent(obj))
     else:
         add_descendants(result, obj, None)
+elif mode == 'rig':
+    name = base64.b64decode(args[1]).decode('utf-8')
+    obj = bpy.data.objects.get(name)
+    if obj is None or obj.type != 'ARMATURE':
+        raise ValueError('Armature not found: ' + name)
+    add_rig(result, obj)
 else:
     raise ValueError('Unknown mode: ' + mode)
 print('NUCLEAR_EXPLORER_BLEND_BEGIN')

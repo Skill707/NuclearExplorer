@@ -28,7 +28,9 @@ namespace UnityExplorer.Runtime
         private Dropdown exportDropdown;
         private Dropdown blendFilesDropdown, blendObjectsDropdown;
         private readonly List<GameObject> exports = new();
-        private readonly List<string> blendFiles = new(), blendObjects = new();
+        private readonly List<string> blendFiles = new();
+        private readonly List<BlendMeshRegistry.BlendObject> blendObjects = new();
+        private int blendScanGeneration;
         private bool refreshingBlendFiles;
         private DesignerHierarchyPanel panel;
         private GameObject body;
@@ -118,6 +120,7 @@ namespace UnityExplorer.Runtime
         private void ScanBlendFile()
         {
             if (refreshingBlendFiles || !blendObjectsDropdown) return;
+            int scan = ++blendScanGeneration;
             string file = SelectedBlendFile();
             blendObjects.Clear();
             blendObjectsDropdown.ClearOptions();
@@ -130,7 +133,7 @@ namespace UnityExplorer.Runtime
             {
                 BlendMeshRegistry.ListObjects(file, (items, error) =>
                 {
-                    if (!this || !tool || !blendObjectsDropdown || SelectedBlendFile() != file) return;
+                    if (!this || !tool || !blendObjectsDropdown || SelectedBlendFile() != file || scan != blendScanGeneration) return;
                     if (error != null)
                     {
                         blendObjectsDropdown.ClearOptions();
@@ -142,11 +145,12 @@ namespace UnityExplorer.Runtime
                     }
                     blendObjects.Clear(); blendObjects.AddRange(items);
                     blendObjectsDropdown.ClearOptions();
-                    string placeholder = items.Count == 0 ? "No mesh objects in .blend" : "Select Blender object";
-                    blendObjectsDropdown.AddOptions(new[] { placeholder }.Concat(blendObjects).ToList());
+                    string placeholder = items.Count == 0 ? "No mesh or armature objects" : "Select Blender object";
+                    blendObjectsDropdown.AddOptions(new[] { placeholder }.Concat(blendObjects.Select(item =>
+                        item.IsArmature ? "[Armature] " + item.Name : "[Mesh] " + item.Name)).ToList());
                     blendObjectsDropdown.value = 0;
                     blendObjectsDropdown.RefreshShownValue();
-                    tool.ReportError("Blender mesh objects: " + items.Count);
+                    tool.ReportError("Blender objects: " + items.Count);
                 });
             }
             catch (Exception ex) { tool.ReportError("Could not read .blend: " + ex.Message); }
@@ -156,8 +160,33 @@ namespace UnityExplorer.Runtime
         {
             string file = SelectedBlendFile();
             int index = blendObjectsDropdown.value - 1;
-            if (file == null || index < 0 || index >= blendObjects.Count) { tool.ReportError("Select a .blend file and mesh object first."); return; }
-            string name = blendObjects[index];
+            if (file == null || index < 0 || index >= blendObjects.Count) { tool.ReportError("Select a .blend file and object first."); return; }
+            BlendMeshRegistry.BlendObject item = blendObjects[index];
+            string name = item.Name;
+            if (item.IsArmature)
+            {
+                Transform destination = tool.Selected ? tool.Selected : preview.PreviewRoot.transform;
+                tool.ReportError("Reading Blender armature...");
+                try
+                {
+                    BlendMeshRegistry.RequestRig(file, name, (rig, error) =>
+                    {
+                        if (!this || !tool || !preview.PreviewRoot) return;
+                        if (error != null) { tool.ReportError("Could not load armature: " + error); return; }
+                        try
+                        {
+                            if (!destination || !preview.TryGetPrefabTransform(destination, out _))
+                                throw new InvalidOperationException("The selected destination part is no longer available.");
+                            tool.AddBlenderRig(rig, file, name, destination);
+                            if (tool.Selected && tool.Selected.parent) expanded.Add(tool.Selected.parent);
+                            Rebuild(false);
+                        }
+                        catch (Exception ex) { tool.ReportError("Could not add armature: " + (ex.InnerException?.Message ?? ex.Message)); ExplorerCore.LogWarning(ex); }
+                    });
+                }
+                catch (Exception ex) { tool.ReportError("Could not load armature: " + ex.Message); }
+                return;
+            }
             tool.ReportError("Reading Blender mesh...");
             try
             {

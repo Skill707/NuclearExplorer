@@ -11,6 +11,7 @@ namespace UnityExplorer.Runtime
     {
         private sealed class Geometry { internal string Name, Parent; internal Vector3 Offset; internal Vector3[] Vertices, Normals; internal Vector2[] UV; internal int[] Triangles; }
         internal sealed class Part { internal string Name, Parent; internal Vector3 Offset; internal Mesh Mesh; }
+        internal sealed class BlendObject { internal string Name; internal bool IsArmature; }
         private sealed class Entry
         {
             internal string File, Object;
@@ -22,13 +23,15 @@ namespace UnityExplorer.Runtime
             internal Geometry Result;
             internal string Error;
         }
-        private sealed class ListRequest { internal List<string> Result; internal string Error; internal Action<List<string>, string> Callback; internal bool Done; }
+        private sealed class ListRequest { internal List<BlendObject> Result; internal string Error; internal Action<List<BlendObject>, string> Callback; internal bool Done; }
         private sealed class MeshRequest { internal string File, Object, Error; internal DateTime Version; internal Geometry Result; internal Action<Mesh, string> Callback; internal bool Done; }
         private sealed class HierarchyRequest { internal string File, Error; internal DateTime Version; internal List<Geometry> Result; internal Action<List<Part>, string> Callback; internal bool Done; }
+        private sealed class RigRequest { internal string Error, Data; internal Action<BlenderRigDefinition, string> Callback; internal bool Done; }
         private static readonly List<Entry> entries = new();
         private static readonly List<ListRequest> requests = new();
         private static readonly List<MeshRequest> meshRequests = new();
         private static readonly List<HierarchyRequest> hierarchyRequests = new();
+        private static readonly List<RigRequest> rigRequests = new();
         private static readonly object gate = new();
         private static float nextScan;
 
@@ -41,7 +44,13 @@ namespace UnityExplorer.Runtime
             return full.Substring(root.Length).Replace('\\', '/');
         }
 
-        private static string FullPath(string relative) => Path.GetFullPath(Path.Combine(AircraftCatalog.DirectoryPath, relative.Replace('/', Path.DirectorySeparatorChar)));
+        internal static string FullPath(string relative)
+        {
+            string full = Path.GetFullPath(Path.Combine(AircraftCatalog.DirectoryPath, relative.Replace('/', Path.DirectorySeparatorChar)));
+            if (!string.Equals(RelativePath(full), relative.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Invalid .blend path.");
+            return full;
+        }
         internal static bool Describe(Mesh mesh, out string file, out string name)
         {
             Entry entry = entries.FirstOrDefault(item => item.Mesh == mesh && mesh);
@@ -92,7 +101,7 @@ namespace UnityExplorer.Runtime
             }
         }
 
-        internal static void ListObjects(string file, Action<List<string>, string> callback)
+        internal static void ListObjects(string file, Action<List<BlendObject>, string> callback)
         {
             RelativePath(file);
             var request = new ListRequest { Callback = callback };
@@ -102,7 +111,9 @@ namespace UnityExplorer.Runtime
                 try
                 {
                     XElement data = RunBlender(file, "list", null);
-                    request.Result = data.Elements("object").Select(x => Encoding.UTF8.GetString(Convert.FromBase64String((string)x.Attribute("name")))).ToList();
+                    request.Result = data.Elements("object").Select(x => new BlendObject {
+                        Name = Decode((string)x.Attribute("name")), IsArmature = (string)x.Attribute("type") == "ARMATURE"
+                    }).ToList();
                 }
                 catch (Exception ex) { request.Error = ex.Message; }
                 lock (gate) request.Done = true;
@@ -143,11 +154,39 @@ namespace UnityExplorer.Runtime
             });
         }
 
+        internal static void RequestRig(string file, string name, Action<BlenderRigDefinition, string> callback)
+        {
+            RelativePath(file);
+            var request = new RigRequest { Callback = callback };
+            lock (gate) rigRequests.Add(request);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    XElement data = RunBlender(file, "rig", name);
+                    request.Data = (data.Element("rig") ?? throw new InvalidDataException("Blender returned no armature."))
+                        .ToString(SaveOptions.DisableFormatting);
+                }
+                catch (Exception ex) { request.Error = ex.Message; }
+                lock (gate) request.Done = true;
+            });
+        }
+
         internal static void Update()
         {
             List<ListRequest> finished;
             lock (gate) { finished = requests.Where(r => r.Done).ToList(); foreach (var r in finished) requests.Remove(r); }
             foreach (ListRequest request in finished) request.Callback?.Invoke(request.Result, request.Error);
+            List<RigRequest> finishedRigs;
+            lock (gate) { finishedRigs = rigRequests.Where(r => r.Done).ToList(); foreach (var r in finishedRigs) rigRequests.Remove(r); }
+            foreach (RigRequest request in finishedRigs)
+            {
+                BlenderRigDefinition rig = null; string error = request.Error;
+                if (request.Data != null)
+                    try { rig = BlenderRigDefinition.Read(request.Data); }
+                    catch (Exception ex) { error = ex.Message; }
+                request.Callback?.Invoke(rig, error);
+            }
             List<HierarchyRequest> finishedHierarchies;
             lock (gate) { finishedHierarchies = hierarchyRequests.Where(r => r.Done).ToList(); foreach (var r in finishedHierarchies) hierarchyRequests.Remove(r); }
             foreach (HierarchyRequest request in finishedHierarchies)
@@ -368,24 +407,39 @@ namespace UnityExplorer.Runtime
 
         private static string Decode(string value) => Encoding.UTF8.GetString(Convert.FromBase64String(value));
 
-        private static XElement RunBlender(string file, string mode, string objectName)
+        internal static string BlenderExecutable()
         {
-            if (!File.Exists(file)) throw new FileNotFoundException("Blender file is missing.", file);
             string blenderRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Blender Foundation");
             string executable = Directory.Exists(blenderRoot) ? Directory.GetDirectories(blenderRoot, "Blender *").OrderByDescending(x => x, StringComparer.OrdinalIgnoreCase)
                 .Select(x => Path.Combine(x, "blender.exe")).FirstOrDefault(File.Exists) : null;
-            if (executable == null) throw new FileNotFoundException("Blender was not found in Program Files/Blender Foundation.");
-            string script = Path.Combine(Path.GetTempPath(), "nuclearexplorer-blend-" + Guid.NewGuid().ToString("N") + ".py");
+            return executable ?? throw new FileNotFoundException("Blender was not found in Program Files/Blender Foundation.");
+        }
+
+        internal static string ExtractScript(string resource, string prefix)
+        {
+            string script = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N") + ".py");
             try
             {
-                using (Stream source = typeof(BlendMeshRegistry).Assembly.GetManifestResourceStream("NuclearExplorer.BlendReader.py")
-                    ?? throw new InvalidOperationException("Blender reader is missing."))
+                using (Stream source = typeof(BlendMeshRegistry).Assembly.GetManifestResourceStream(resource)
+                    ?? throw new InvalidOperationException("Blender script is missing: " + resource))
                 using (var destination = new FileStream(script, FileMode.CreateNew))
                 {
                     byte[] buffer = new byte[8192];
                     int count;
                     while ((count = source.Read(buffer, 0, buffer.Length)) > 0) destination.Write(buffer, 0, count);
                 }
+                return script;
+            }
+            catch { if (File.Exists(script)) File.Delete(script); throw; }
+        }
+
+        private static XElement RunBlender(string file, string mode, string objectName)
+        {
+            if (!File.Exists(file)) throw new FileNotFoundException("Blender file is missing.", file);
+            string executable = BlenderExecutable();
+            string script = ExtractScript("NuclearExplorer.BlendReader.py", "nuclearexplorer-blend-");
+            try
+            {
                 string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(objectName ?? ""));
                 var info = new ProcessStartInfo(executable, "-b -Y " + Quote(file) + " --python-exit-code 1 -P " + Quote(script) + " -- " + mode + " " + encoded)
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -406,7 +460,7 @@ namespace UnityExplorer.Runtime
             }
             finally { if (File.Exists(script)) File.Delete(script); }
         }
-        private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
+        internal static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
     }
 
     public sealed class BlenderPartLink : MonoBehaviour
