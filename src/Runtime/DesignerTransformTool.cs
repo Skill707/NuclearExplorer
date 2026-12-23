@@ -42,7 +42,7 @@ namespace UnityExplorer.Runtime
         private Mode mode;
         private bool localSpace = true;
         private bool centerPivot;
-        private bool connected;
+        private bool connected = true;
         private DesignerSelectionGroup selection;
         private DesignerSelectionGroup dragSelection;
         private int dragAxis = -1;
@@ -675,7 +675,7 @@ namespace UnityExplorer.Runtime
             pivotButton = UIFactory.CreateButton(toolbar, "Pivot", "Pivot");
             PositionButton(pivotButton, 129f, -35f, 120f, 25f);
             pivotButton.OnClick += () => { if (dragAxis >= 0) return; centerPivot = !centerPivot; UpdateToggles(); };
-            selectionButton = UIFactory.CreateButton(toolbar, "Selection", "Selected");
+            selectionButton = UIFactory.CreateButton(toolbar, "Selection", "Connected");
             PositionButton(selectionButton, 253f, -35f, 120f, 25f);
             selectionButton.OnClick += () => { if (dragAxis >= 0) return; connected = !connected; RebuildSelection(); UpdateToggles(); };
             ButtonRef inspect = UIFactory.CreateButton(toolbar, "InspectSelected", "Inspect");
