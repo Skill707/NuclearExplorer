@@ -183,6 +183,43 @@ namespace UnityExplorer.Runtime
 
         internal void MarkChanged() => HasUnsavedChanges = true;
 
+        internal void RefreshRig(BlenderRigLink source, BlenderRigLink view, BlenderRigDefinition definition)
+        {
+            if (!source || !view || !TryGetPrefabTransform(view.transform, out Transform sourceRoot) || sourceRoot != source.transform)
+                throw new InvalidOperationException("The designer armature mapping is unavailable.");
+            SyncTransforms();
+            BlenderRigLink.SourceUpdate sourcePlan = source.PrepareSourceUpdate(definition);
+            BlenderRigLink.SourceUpdate viewPlan = view.PrepareSourceUpdate(definition);
+            if (!sourcePlan.Before.Keys.OrderBy(name => name, StringComparer.Ordinal).SequenceEqual(
+                viewPlan.Before.Keys.OrderBy(name => name, StringComparer.Ordinal)))
+                throw new InvalidDataException("The designer and prefab armature hierarchies differ.");
+            source.ApplySourceUpdate(sourcePlan);
+            view.ApplySourceUpdate(viewPlan);
+            foreach (var pair in viewPlan.Before)
+            {
+                if (viewPlan.After.ContainsKey(pair.Key)) continue;
+                Transform oldView = pair.Value.transform;
+                Transform oldSource = sourcePlan.Before[pair.Key].transform;
+                prefabTransforms.Remove(oldView); previewTransforms.Remove(oldSource);
+                lastTransforms.Remove(oldView); rigBones.Remove(oldView);
+            }
+            foreach (var pair in viewPlan.After)
+            {
+                Transform viewBone = pair.Value.transform;
+                Transform sourceBone = sourcePlan.After[pair.Key].transform;
+                if (!prefabTransforms.ContainsKey(viewBone))
+                {
+                    prefabTransforms.Add(viewBone, sourceBone); previewTransforms.Add(sourceBone, viewBone);
+                    rigBones.Add(viewBone, pair.Value);
+                    pair.Value.enabled = false;
+                }
+            }
+            foreach (var pair in prefabTransforms)
+                if (pair.Key && (pair.Key == view.transform || pair.Key.IsChildOf(view.transform)))
+                    lastTransforms[pair.Key] = Capture(pair.Key);
+            MarkChanged();
+        }
+
         internal GameObject AddExportedPart(GameObject source, Transform parent)
         {
             if (!source || !parent || !TryGetPrefabTransform(parent, out Transform prefabParent) || !prefabParent)
@@ -482,17 +519,16 @@ namespace UnityExplorer.Runtime
                 rigBones.TryGetValue(preview, out BlenderRigBone bone);
                 if (bone)
                 {
-                    // IK drives every bone transform. Save the Control input separately from the solved pose.
-                    if (bone.isControl)
+                    // Save every bone's input independently from its IK-solved transform.
+                    BlenderRigBone savedBone = prefab.GetComponent<BlenderRigBone>();
+                    if (!savedBone) throw new InvalidOperationException("The prefab bone is unavailable.");
+                    if (savedBone.inputPosition != bone.inputPosition || savedBone.inputRotation != bone.inputRotation ||
+                        savedBone.inputScale != bone.inputScale || savedBone.restLocalPosition != bone.restLocalPosition ||
+                        savedBone.restLocalRotation != bone.restLocalRotation || savedBone.restLocalScale != bone.restLocalScale)
                     {
-                        BlenderRigBone savedBone = prefab.GetComponent<BlenderRigBone>();
-                        if (!savedBone) throw new InvalidOperationException("The prefab Control bone is unavailable.");
-                        if (savedBone.inputRotation != bone.inputRotation || savedBone.restLocalRotation != bone.restLocalRotation)
-                        {
-                            savedBone.inputRotation = bone.inputRotation;
-                            savedBone.restLocalRotation = bone.restLocalRotation;
-                            HasUnsavedChanges = true;
-                        }
+                        savedBone.inputPosition = bone.inputPosition; savedBone.inputRotation = bone.inputRotation; savedBone.inputScale = bone.inputScale;
+                        savedBone.restLocalPosition = bone.restLocalPosition; savedBone.restLocalRotation = bone.restLocalRotation; savedBone.restLocalScale = bone.restLocalScale;
+                        HasUnsavedChanges = true;
                     }
                     lastTransforms[preview] = current;
                     continue;

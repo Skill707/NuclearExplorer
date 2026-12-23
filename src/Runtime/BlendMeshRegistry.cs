@@ -26,12 +26,14 @@ namespace UnityExplorer.Runtime
         private sealed class ListRequest { internal List<BlendObject> Result; internal string Error; internal Action<List<BlendObject>, string> Callback; internal bool Done; }
         private sealed class MeshRequest { internal string File, Object, Error; internal DateTime Version; internal Geometry Result; internal Action<Mesh, string> Callback; internal bool Done; }
         private sealed class HierarchyRequest { internal string File, Error; internal DateTime Version; internal List<Geometry> Result; internal Action<List<Part>, string> Callback; internal bool Done; }
-        private sealed class RigRequest { internal string Error, Data; internal Action<BlenderRigDefinition, string> Callback; internal bool Done; }
+        private sealed class RigRequest { internal string Error, Data; internal long SourceTicks; internal Action<BlenderRigDefinition, string> Callback; internal bool Done; }
+        private sealed class RigWatch { internal string File, Name; internal long AttemptTicks; internal float RetryAfter; internal bool Busy; internal BlenderRigDefinition Pending; }
         private static readonly List<Entry> entries = new();
         private static readonly List<ListRequest> requests = new();
         private static readonly List<MeshRequest> meshRequests = new();
         private static readonly List<HierarchyRequest> hierarchyRequests = new();
         private static readonly List<RigRequest> rigRequests = new();
+        private static readonly Dictionary<string, RigWatch> rigWatches = new(StringComparer.Ordinal);
         private static readonly object gate = new();
         private static float nextScan;
 
@@ -163,7 +165,10 @@ namespace UnityExplorer.Runtime
             {
                 try
                 {
+                    long before = File.GetLastWriteTimeUtc(file).Ticks;
                     XElement data = RunBlender(file, "rig", name);
+                    request.SourceTicks = File.GetLastWriteTimeUtc(file).Ticks;
+                    if (request.SourceTicks != before) throw new IOException("The Blender file changed while it was being read.");
                     request.Data = (data.Element("rig") ?? throw new InvalidDataException("Blender returned no armature."))
                         .ToString(SaveOptions.DisableFormatting);
                 }
@@ -183,10 +188,11 @@ namespace UnityExplorer.Runtime
             {
                 BlenderRigDefinition rig = null; string error = request.Error;
                 if (request.Data != null)
-                    try { rig = BlenderRigDefinition.Read(request.Data); }
+                    try { rig = BlenderRigDefinition.Read(request.Data); rig.SourceTicks = request.SourceTicks; }
                     catch (Exception ex) { error = ex.Message; }
                 request.Callback?.Invoke(rig, error);
             }
+            ApplyRigUpdates();
             List<HierarchyRequest> finishedHierarchies;
             lock (gate) { finishedHierarchies = hierarchyRequests.Where(r => r.Done).ToList(); foreach (var r in finishedHierarchies) hierarchyRequests.Remove(r); }
             foreach (HierarchyRequest request in finishedHierarchies)
@@ -268,6 +274,7 @@ namespace UnityExplorer.Runtime
             }
             if (Time.realtimeSinceStartup < nextScan) return;
             nextScan = Time.realtimeSinceStartup + 1f;
+            ScanRigUpdates();
             foreach (var group in entries.Where(entry => entry.Mesh).GroupBy(entry => entry.File, StringComparer.OrdinalIgnoreCase).ToArray())
             {
                 string path = FullPath(group.Key);
@@ -304,6 +311,98 @@ namespace UnityExplorer.Runtime
                             entry.PendingWrite = version; entry.Busy = false;
                         }
                 });
+            }
+        }
+
+        private static BlenderRigLink[] LoadedRigs()
+            => Resources.FindObjectsOfTypeAll(typeof(BlenderRigLink)).OfType<BlenderRigLink>()
+                .Where(link => link && !string.IsNullOrEmpty(link.file) && !string.IsNullOrEmpty(link.objectName) && !string.IsNullOrEmpty(link.rigData)).ToArray();
+
+        private static string RigKey(string file, string name) => file.ToUpperInvariant() + "\n" + name;
+
+        private static void ScanRigUpdates()
+        {
+            foreach (var group in LoadedRigs().GroupBy(link => RigKey(link.file, link.objectName), StringComparer.Ordinal))
+            {
+                BlenderRigLink first = group.First();
+                if (!rigWatches.TryGetValue(group.Key, out RigWatch watch))
+                    rigWatches.Add(group.Key, watch = new RigWatch { File = first.file, Name = first.objectName });
+                if (watch.Busy || watch.Pending != null || Time.realtimeSinceStartup < watch.RetryAfter) continue;
+                try
+                {
+                    string path = FullPath(watch.File);
+                    if (!File.Exists(path)) continue;
+                    DateTime version = File.GetLastWriteTimeUtc(path);
+                    if (DateTime.UtcNow - version < TimeSpan.FromSeconds(1) || !group.Any(link => link.sourceTicks != version.Ticks)) continue;
+                    if (watch.AttemptTicks == version.Ticks) continue;
+                    watch.AttemptTicks = version.Ticks; watch.Busy = true;
+                    RequestRig(path, watch.Name, (rig, error) =>
+                    {
+                        watch.Busy = false;
+                        if (error != null)
+                        {
+                            watch.AttemptTicks = 0;
+                            watch.RetryAfter = Time.realtimeSinceStartup + 5f;
+                            ExplorerCore.LogWarning("Could not refresh Blender armature " + watch.Name + ": " + error);
+                            return;
+                        }
+                        watch.Pending = rig;
+                    });
+                }
+                catch (Exception ex) { watch.Busy = false; ExplorerCore.LogWarning("Could not watch Blender armature " + watch.Name + ": " + ex.Message); }
+            }
+        }
+
+        private static void ApplyRigUpdates()
+        {
+            DesignerTransformTool tool = EncyclopediaDesignerMode.Tool;
+            if (tool && (tool.IsDragging || tool.IsTyping)) return;
+            foreach (RigWatch watch in rigWatches.Values.ToArray())
+            {
+                BlenderRigDefinition definition = watch.Pending;
+                if (definition == null) continue;
+                watch.Pending = null;
+                string path = FullPath(watch.File);
+                if (!File.Exists(path) || File.GetLastWriteTimeUtc(path).Ticks != definition.SourceTicks)
+                { watch.AttemptTicks = 0; continue; }
+                var rigs = LoadedRigs().Where(link => RigKey(link.file, link.objectName) == RigKey(watch.File, watch.Name) &&
+                    link.sourceTicks != definition.SourceTicks).ToArray();
+                var handled = new HashSet<BlenderRigLink>();
+                DesignerAircraftPreview preview = EncyclopediaDesignerMode.Preview;
+                bool failed = false;
+                void Failed(Exception ex)
+                {
+                    failed = true;
+                    ExplorerCore.LogWarning("Could not apply Blender armature update " + watch.Name + ": " + ex);
+                    if (tool) tool.ReportError("Could not update armature: " + (ex.InnerException?.Message ?? ex.Message));
+                }
+                if (preview != null)
+                    foreach (BlenderRigLink view in rigs)
+                    {
+                        if (!preview.TryGetPrefabTransform(view.transform, out Transform sourceTransform) || !sourceTransform) continue;
+                        BlenderRigLink source = sourceTransform.GetComponent<BlenderRigLink>();
+                        if (!source || RigKey(source.file, source.objectName) != RigKey(watch.File, watch.Name)) continue;
+                        handled.Add(source); handled.Add(view);
+                        try { preview.RefreshRig(source, view, definition); }
+                        catch (Exception ex) { Failed(ex); }
+                    }
+                foreach (BlenderRigLink rig in rigs)
+                {
+                    if (!rig || handled.Contains(rig)) continue;
+                    try
+                    {
+                        BlenderRigLink.SourceUpdate plan = rig.PrepareSourceUpdate(definition);
+                        rig.ApplySourceUpdate(plan);
+                    }
+                    catch (Exception ex) { Failed(ex); }
+                }
+                if (failed)
+                {
+                    watch.AttemptTicks = 0;
+                    watch.RetryAfter = Time.realtimeSinceStartup + 5f;
+                }
+                else
+                    ExplorerCore.Log("Blender armature updated: " + watch.File + " / " + watch.Name);
             }
         }
 

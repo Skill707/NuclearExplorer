@@ -25,8 +25,9 @@ namespace UnityExplorer.Runtime
             internal Vector3 Position;
             internal Quaternion Rotation;
             internal Vector3 Scale;
-            internal bool IsRigControl;
-            internal Quaternion RigInput;
+            internal bool IsRigBone;
+            internal Vector3 RigPosition, RigScale;
+            internal Quaternion RigRotation;
         }
         private sealed class HistoryChange
         {
@@ -156,7 +157,7 @@ namespace UnityExplorer.Runtime
                     if (dragAxis >= 0 && InputManager.GetKeyDown(KeyCode.Escape))
                     {
                         dragSelection.Restore();
-                        RestoreSelectedControlInput(dragBefore);
+                        RestoreSelectedBoneInput(dragBefore);
                         preview.SyncTransforms();
                         dragAxis = -1;
                         dragBefore = null;
@@ -329,26 +330,31 @@ namespace UnityExplorer.Runtime
                 else scale.z = factor;
                 dragSelection.Scale(scale, dragFrame, dragPivot);
             }
-            CaptureControlEdit();
+            CaptureBoneEdit();
             preview.SyncTransforms();
             message = null;
         }
 
-        private void CaptureControlEdit()
+        private void CaptureBoneEdit()
         {
             BlenderRigBone bone = selected ? selected.GetComponent<BlenderRigBone>() : null;
             BlenderRigLink rig = bone ? bone.GetComponentInParent<BlenderRigLink>() : null;
-            if (bone && bone.isControl && rig) rig.CaptureControlEdit(bone);
+            if (!bone || !rig) return;
+            HistoryPose start = dragBefore != null ? dragBefore.FirstOrDefault(item => item.Transform == selected && item.IsRigBone) : default;
+            if (dragAxis >= 0 && start.IsRigBone)
+                rig.CaptureBoneEdit(bone, Matrix4x4.TRS(start.Position, start.Rotation, start.Scale),
+                    Matrix4x4.TRS(start.RigPosition, start.RigRotation, start.RigScale));
+            else rig.CaptureBoneEdit(bone);
         }
 
-        private void RestoreSelectedControlInput(List<HistoryPose> before)
+        private void RestoreSelectedBoneInput(List<HistoryPose> before)
         {
             if (before == null || !selected) return;
-            HistoryPose saved = before.FirstOrDefault(item => item.Transform == selected && item.IsRigControl);
-            if (!saved.IsRigControl) return;
+            HistoryPose saved = before.FirstOrDefault(item => item.Transform == selected && item.IsRigBone);
+            if (!saved.IsRigBone) return;
             BlenderRigBone bone = selected.GetComponent<BlenderRigBone>();
             BlenderRigLink rig = bone ? bone.GetComponentInParent<BlenderRigLink>() : null;
-            if (rig) rig.SetControlInput(bone, saved.RigInput);
+            if (rig) rig.SetBoneInput(bone, saved.RigPosition, saved.RigRotation, saved.RigScale);
         }
 
         private bool TryHitAxis(Camera camera, Vector2 mouse, out int bestAxis, out Vector2 direction, out float pixelLength)
@@ -450,8 +456,6 @@ namespace UnityExplorer.Runtime
             lastMeshPickValid = false;
             selected = view;
             SelectionRevision++;
-            BlenderRigBone bone = view.GetComponent<BlenderRigBone>();
-            if (bone && bone.isControl) SetMode((int)Mode.Rotate);
             RebuildSelection();
             message = null;
         }
@@ -534,8 +538,7 @@ namespace UnityExplorer.Runtime
         private bool CanUseGizmo()
         {
             if (!selected) return false;
-            BlenderRigBone bone = selected.GetComponent<BlenderRigBone>();
-            return !bone || (bone.isControl && mode == Mode.Rotate);
+            return true;
         }
 
         private void DrawBones()
@@ -567,13 +570,13 @@ namespace UnityExplorer.Runtime
                 count++;
                 Vector3 head = bone.transform.position;
                 Vector3 tail = bone.transform.TransformPoint(Vector3.forward * bone.length);
-                Color color = selected == bone.transform ? Color.yellow : bone.isControl ? new Color(1f, 0.65f, 0.15f) : new Color(0.3f, 0.8f, 1f);
+                Color color = selected == bone.transform ? Color.yellow : new Color(0.3f, 0.8f, 1f);
                 line.gameObject.SetActive(true);
                 SetLineCount(line, 2); SetLineColor(line, color);
                 SetLineWidth(line, Mathf.Clamp(Vector3.Distance(camera.transform.position, head) * 0.001f, 0.003f, 0.06f));
                 line.SetPosition(0, head); line.SetPosition(1, tail);
                 visual.Bone = bone;
-                DrawMarker(ref visual.Marker, camera, (head + tail) * 0.5f, color, bone.isControl ? 15f : 10f);
+                DrawMarker(ref visual.Marker, camera, (head + tail) * 0.5f, color, 12f);
                 if (!visual.Marker) continue;
                 visual.Marker.raycastTarget = true;
                 DesignerVisualClick click = visual.Marker.GetComponent<DesignerVisualClick>();
@@ -1337,12 +1340,12 @@ namespace UnityExplorer.Runtime
 
         private Vector3 DisplayValues(int row)
         {
+            BlenderRigBone selectedBone = selected.GetComponent<BlenderRigBone>();
+            if (localSpace && selectedBone)
+                return row == 0 ? selectedBone.inputPosition : row == 1 ? selectedBone.inputRotation.eulerAngles : selectedBone.inputScale;
             if (row == 0) return localSpace ? preview.LocalPosition(selected) : preview.GlobalPosition(selected);
             if (row == 1)
             {
-                BlenderRigBone bone = selected.GetComponent<BlenderRigBone>();
-                if (localSpace && bone && bone.isControl)
-                    return bone.inputRotation.eulerAngles;
                 return (localSpace ? preview.LocalRotation(selected) : preview.GlobalRotation(selected)).eulerAngles;
             }
             return localSpace ? preview.LocalScale(selected) : selected.lossyScale;
@@ -1357,8 +1360,7 @@ namespace UnityExplorer.Runtime
                 {
                     InputFieldRef input = valueInputs[row, axis];
                     if (input == null) continue;
-                    BlenderRigBone bone = selected ? selected.GetComponent<BlenderRigBone>() : null;
-                    input.Component.interactable = selected && (!bone || (bone.isControl && row == 1));
+                    input.Component.interactable = selected;
                     if (input.Component.isFocused) continue;
                     string text = selected ? AxisValue(values, axis).ToString("0.####", CultureInfo.InvariantCulture) : string.Empty;
                     if (input.Text != text) input.Text = text;
@@ -1415,7 +1417,6 @@ namespace UnityExplorer.Runtime
         {
             if (!selected || selection == null || dragAxis >= 0) return;
             BlenderRigBone selectedBone = selected.GetComponent<BlenderRigBone>();
-            if (selectedBone && (!selectedBone.isControl || row != 1)) return;
             if ((!float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) &&
                 !float.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value)) || float.IsNaN(value) || float.IsInfinity(value))
             {
@@ -1428,6 +1429,17 @@ namespace UnityExplorer.Runtime
             {
                 before = CaptureHistory();
                 Vector3 desired = WithAxis(DisplayValues(row), axis, value);
+                if (selectedBone && localSpace)
+                {
+                    BlenderRigLink rig = selectedBone.GetComponentInParent<BlenderRigLink>();
+                    if (!rig) throw new InvalidOperationException("The armature is unavailable.");
+                    if (row == 2 && value <= 0f) throw new InvalidOperationException("Scale must be positive.");
+                    rig.SetBoneInput(selectedBone, row == 0 ? desired : selectedBone.inputPosition,
+                        row == 1 ? Quaternion.Euler(desired) : selectedBone.inputRotation,
+                        row == 2 ? desired : selectedBone.inputScale);
+                    preview.SyncTransforms(); RecordChange(before); message = null;
+                    return;
+                }
                 group = DesignerSelectionGroup.Create(preview, selected, connected);
                 group.Capture();
                 if (row == 0)
@@ -1438,7 +1450,6 @@ namespace UnityExplorer.Runtime
                 else if (row == 1)
                 {
                     Quaternion requested = Quaternion.Euler(desired);
-                    if (localSpace && selectedBone && selectedBone.isControl) requested = selectedBone.restLocalRotation * requested;
                     Quaternion world = localSpace ? preview.LocalRotationToWorld(selected, requested) : preview.GlobalRotationToWorld(requested);
                     group.Rotate(world * Quaternion.Inverse(selected.rotation), GizmoPosition());
                 }
@@ -1460,7 +1471,7 @@ namespace UnityExplorer.Runtime
                     }
                     else DesignerSelectionGroup.SetWorldScale(selected, desired);
                 }
-                CaptureControlEdit();
+                CaptureBoneEdit();
                 preview.SyncTransforms();
                 RecordChange(before);
                 message = null;
@@ -1482,10 +1493,10 @@ namespace UnityExplorer.Runtime
                 Transform target = pair.Key;
                 if (!target) throw new InvalidOperationException("An aircraft part was destroyed.");
                 BlenderRigBone bone = target.GetComponent<BlenderRigBone>();
-                if (bone && !bone.isControl) continue;
                 result.Add(new HistoryPose { Transform = target, Position = target.localPosition,
                     Rotation = target.localRotation, Scale = target.localScale,
-                    IsRigControl = bone && bone.isControl, RigInput = bone && bone.isControl ? bone.inputRotation : Quaternion.identity });
+                    IsRigBone = bone, RigPosition = bone ? bone.inputPosition : Vector3.zero,
+                    RigRotation = bone ? bone.inputRotation : Quaternion.identity, RigScale = bone ? bone.inputScale : Vector3.one });
             }
             return result;
         }
@@ -1496,7 +1507,7 @@ namespace UnityExplorer.Runtime
             List<HistoryPose> after = CaptureHistory();
             bool changed = false;
             for (int i = 0; i < before.Count; i++)
-                if (before[i].IsRigControl ? before[i].RigInput != after[i].RigInput :
+                if (before[i].IsRigBone ? before[i].RigPosition != after[i].RigPosition || before[i].RigRotation != after[i].RigRotation || before[i].RigScale != after[i].RigScale :
                     before[i].Position != after[i].Position || before[i].Rotation != after[i].Rotation || before[i].Scale != after[i].Scale)
                 { changed = true; break; }
             if (!changed) return;
@@ -1619,7 +1630,7 @@ namespace UnityExplorer.Runtime
             {
                 GameObject armature = BlenderRigPose.Create(rig, BlendMeshRegistry.RelativePath(file), name, holder.transform);
                 AddExportedPart(armature, destination);
-                message = "Armature added. Select Control and rotate it, then save.";
+                message = "Armature added. Select a bone to edit it, then save.";
             }
             finally { UnityEngine.Object.Destroy(holder); }
         }
@@ -1693,11 +1704,11 @@ namespace UnityExplorer.Runtime
         {
             foreach (HistoryPose pose in poses)
             {
-                if (pose.IsRigControl)
+                if (pose.IsRigBone)
                 {
                     BlenderRigBone bone = pose.Transform.GetComponent<BlenderRigBone>();
                     BlenderRigLink rig = bone ? bone.GetComponentInParent<BlenderRigLink>() : null;
-                    if (rig) rig.SetControlInput(bone, pose.RigInput);
+                    if (rig) rig.SetBoneInput(bone, pose.RigPosition, pose.RigRotation, pose.RigScale);
                     continue;
                 }
                 pose.Transform.localPosition = pose.Position;

@@ -1,14 +1,17 @@
 #if MONO
 namespace UnityExplorer.Runtime
 {
-    /// <summary>A saved bone marker. The Control input is stored independently of the solved pose.</summary>
+    /// <summary>A saved bone marker. Input pose is stored independently of the solved pose.</summary>
     public sealed class BlenderRigBone : MonoBehaviour
     {
         public string boneName;
         public float length;
-        public bool isControl;
+        public Vector3 restLocalPosition;
         public Quaternion restLocalRotation = Quaternion.identity;
+        public Vector3 restLocalScale = Vector3.one;
+        public Vector3 inputPosition;
         public Quaternion inputRotation = Quaternion.identity;
+        public Vector3 inputScale = Vector3.one;
     }
 
     /// <summary>Evaluates an imported Blender armature in the game without a Blender process.</summary>
@@ -17,15 +20,128 @@ namespace UnityExplorer.Runtime
         public string file;
         public string objectName;
         public string rigData;
+        public long sourceTicks;
 
         private BlenderRigDefinition definition;
         private BlenderRigBone[] bones;
-        private BlenderRigBone control;
-        private Quaternion observedControl;
-        private bool hasObservedControl, dirty, initialized, failed;
+        private sealed class BoneState
+        {
+            internal Matrix4x4 Solved, Input;
+        }
+        private readonly Dictionary<BlenderRigBone, BoneState> states = new();
+        private bool dirty, initialized, failed;
         private string error;
 
         internal string Error => error;
+
+        internal sealed class SourceUpdate
+        {
+            internal BlenderRigDefinition Definition;
+            internal Dictionary<string, BlenderRigBone> Before, After;
+            internal Vector3 RootPosition, RootScale;
+            internal Quaternion RootRotation;
+            internal Vector3[] Position, Scale, RestPosition, RestScale;
+            internal Quaternion[] Rotation, RestRotation;
+            internal Vector3[] LocalPosition, LocalScale;
+            internal Quaternion[] LocalRotation;
+        }
+
+        private bool Owns(BlenderRigBone bone)
+        {
+            for (Transform node = bone.transform; node; node = node.parent)
+            {
+                BlenderRigLink owner = node.GetComponent<BlenderRigLink>();
+                if (owner) return owner == this;
+            }
+            return false;
+        }
+
+        internal Dictionary<string, BlenderRigBone> SourceBones()
+        {
+            var result = new Dictionary<string, BlenderRigBone>(StringComparer.Ordinal);
+            foreach (BlenderRigBone bone in GetComponentsInChildren<BlenderRigBone>(true))
+                if (bone && Owns(bone))
+                {
+                    if (string.IsNullOrEmpty(bone.boneName) || result.ContainsKey(bone.boneName))
+                        throw new InvalidDataException("The armature contains duplicate or unnamed bones.");
+                    result.Add(bone.boneName, bone);
+                }
+            return result;
+        }
+
+        internal SourceUpdate PrepareSourceUpdate(BlenderRigDefinition next)
+        {
+            BlenderRigDefinition previous = BlenderRigDefinition.Read(rigData);
+            var previousData = previous.Bones.ToDictionary(item => item.Name, StringComparer.Ordinal);
+            var plan = new SourceUpdate { Definition = next, Before = SourceBones(),
+                Position = new Vector3[next.Bones.Length], Rotation = new Quaternion[next.Bones.Length], Scale = new Vector3[next.Bones.Length],
+                RestPosition = new Vector3[next.Bones.Length], RestRotation = new Quaternion[next.Bones.Length], RestScale = new Vector3[next.Bones.Length],
+                LocalPosition = new Vector3[next.Bones.Length], LocalRotation = new Quaternion[next.Bones.Length], LocalScale = new Vector3[next.Bones.Length] };
+            Matrix4x4 oldObject = BlenderRigPose.Swap(BlenderRigPose.Matrix(previous.ObjectMatrix));
+            Matrix4x4 newObject = BlenderRigPose.Swap(BlenderRigPose.Matrix(next.ObjectMatrix));
+            Matrix4x4 currentObject = Matrix4x4.TRS(transform.localPosition, transform.localRotation, transform.localScale);
+            BlenderRigPose.Decompose(currentObject * oldObject.inverse * newObject, out plan.RootPosition, out plan.RootRotation, out plan.RootScale);
+            for (int i = 0; i < next.Bones.Length; i++)
+            {
+                BlenderRigDefinition.Bone data = next.Bones[i];
+                Matrix4x4 basis = BlenderRigPose.Swap(BlenderRigPose.Matrix(data.Basis));
+                if (plan.Before.TryGetValue(data.Name, out BlenderRigBone existing) && previousData.TryGetValue(data.Name, out BlenderRigDefinition.Bone old))
+                {
+                    Matrix4x4 oldBasis = BlenderRigPose.Swap(BlenderRigPose.Matrix(old.Basis));
+                    basis = basis * oldBasis.inverse * Input(existing);
+                }
+                BlenderRigPose.Decompose(basis, out plan.Position[i], out plan.Rotation[i], out plan.Scale[i]);
+                Matrix4x4 rest = BlenderRigPose.RestLocal(next, i);
+                BlenderRigPose.Decompose(rest, out plan.RestPosition[i], out plan.RestRotation[i], out plan.RestScale[i]);
+                BlenderRigPose.Decompose(rest * basis, out plan.LocalPosition[i], out plan.LocalRotation[i], out plan.LocalScale[i]);
+            }
+            return plan;
+        }
+
+        internal void ApplySourceUpdate(SourceUpdate plan)
+        {
+            BlenderRigDefinition next = plan.Definition;
+            var after = new Dictionary<string, BlenderRigBone>(StringComparer.Ordinal);
+            foreach (int index in next.Order)
+            {
+                BlenderRigDefinition.Bone data = next.Bones[index];
+                if (!plan.Before.TryGetValue(data.Name, out BlenderRigBone bone) || !bone)
+                {
+                    var obj = new GameObject(data.Name);
+                    bone = obj.AddComponent<BlenderRigBone>();
+                    bone.boneName = data.Name;
+                }
+                Transform parent = data.Parent < 0 ? transform : after[next.Bones[data.Parent].Name].transform;
+                bone.transform.SetParent(parent, false);
+                bone.gameObject.name = data.Name; bone.length = data.Length;
+                bone.inputPosition = plan.Position[index]; bone.inputRotation = plan.Rotation[index]; bone.inputScale = plan.Scale[index];
+                bone.restLocalPosition = plan.RestPosition[index]; bone.restLocalRotation = plan.RestRotation[index]; bone.restLocalScale = plan.RestScale[index];
+                bone.transform.localPosition = plan.LocalPosition[index]; bone.transform.localRotation = plan.LocalRotation[index]; bone.transform.localScale = plan.LocalScale[index];
+                after.Add(data.Name, bone);
+            }
+            foreach (var pair in plan.Before)
+            {
+                if (after.ContainsKey(pair.Key) || !pair.Value) continue;
+                Transform removed = pair.Value.transform;
+                for (int i = removed.childCount - 1; i >= 0; i--)
+                {
+                    Transform child = removed.GetChild(i);
+                    BlenderRigBone childBone = child.GetComponent<BlenderRigBone>();
+                    if (!childBone || !Owns(childBone)) child.SetParent(transform, true);
+                }
+            }
+            foreach (var pair in plan.Before)
+            {
+                if (after.ContainsKey(pair.Key) || !pair.Value) continue;
+                pair.Value.gameObject.SetActive(false);
+                pair.Value.transform.SetParent(null, false);
+                UnityEngine.Object.Destroy(pair.Value.gameObject);
+            }
+            transform.localPosition = plan.RootPosition; transform.localRotation = plan.RootRotation; transform.localScale = plan.RootScale;
+            rigData = next.Data; sourceTicks = next.SourceTicks;
+            definition = null; bones = null; states.Clear(); initialized = false; failed = false; error = null; dirty = true;
+            plan.After = after;
+        }
 
         private void Update()
         {
@@ -33,11 +149,10 @@ namespace UnityExplorer.Runtime
             try
             {
                 if (!initialized) Initialize();
-                CaptureExternalControl();
+                CaptureExternalChanges();
                 if (!dirty) return;
                 BlenderRigPose.Evaluate(definition, bones);
-                observedControl = control.transform.localRotation;
-                hasObservedControl = true;
+                foreach (BlenderRigBone bone in bones) RememberSolved(bone);
                 dirty = false;
                 error = null;
             }
@@ -52,14 +167,7 @@ namespace UnityExplorer.Runtime
         private void Initialize()
         {
             definition = BlenderRigDefinition.Read(rigData);
-            var found = new Dictionary<string, BlenderRigBone>(StringComparer.Ordinal);
-            foreach (BlenderRigBone bone in GetComponentsInChildren<BlenderRigBone>(true))
-            {
-                if (!bone || bone.GetComponentInParent<BlenderRigLink>() != this) continue;
-                if (string.IsNullOrEmpty(bone.boneName) || found.ContainsKey(bone.boneName))
-                    throw new InvalidDataException("The saved armature contains duplicate or unnamed bones.");
-                found.Add(bone.boneName, bone);
-            }
+            Dictionary<string, BlenderRigBone> found = SourceBones();
             if (found.Count != definition.Bones.Length) throw new InvalidDataException("The saved armature hierarchy does not match its Blender data.");
             bones = new BlenderRigBone[definition.Bones.Length];
             for (int i = 0; i < bones.Length; i++)
@@ -70,47 +178,79 @@ namespace UnityExplorer.Runtime
                 if (bone.transform.parent != expected) throw new InvalidDataException("Incorrect armature bone parent: " + data.Name);
                 bone.length = data.Length;
                 bones[i] = bone;
-                if (bone.isControl) control = bone;
+                Matrix4x4 rest = BlenderRigPose.RestLocal(definition, i);
+                BlenderRigPose.Decompose(rest, out bone.restLocalPosition, out bone.restLocalRotation, out bone.restLocalScale);
+                RememberSolved(bone);
             }
-            if (!control || control.boneName != "Control") throw new InvalidDataException("The armature Control bone is unavailable.");
-            int controlIndex = Array.IndexOf(bones, control);
-            Matrix4x4 rest = BlenderRigPose.RestLocal(definition, controlIndex);
-            BlenderRigPose.Decompose(rest, out _, out Quaternion restRotation, out _);
-            control.restLocalRotation = restRotation;
-            observedControl = control.transform.localRotation;
-            hasObservedControl = true;
             dirty = true; initialized = true;
         }
 
-        private void CaptureExternalControl()
+        private static Matrix4x4 Pose(Transform value)
+            => Matrix4x4.TRS(value.localPosition, value.localRotation, value.localScale);
+
+        private static Matrix4x4 Input(BlenderRigBone bone)
+            => Matrix4x4.TRS(bone.inputPosition, bone.inputRotation, bone.inputScale);
+
+        private void RememberSolved(BlenderRigBone bone)
         {
-            if (!control) return;
-            Quaternion current = BlenderRigPose.Normalize(control.transform.localRotation);
-            if (hasObservedControl && Mathf.Abs(Quaternion.Dot(current, observedControl)) > 0.9999999f) return;
-            CaptureControlEdit(control);
+            if (!states.TryGetValue(bone, out BoneState state)) states.Add(bone, state = new BoneState());
+            state.Solved = Pose(bone.transform);
+            state.Input = Input(bone);
         }
 
-        internal void CaptureControlEdit(BlenderRigBone bone)
+        private void CaptureExternalChanges()
         {
-            if (!bone || !bone.isControl) return;
-            bone.inputRotation = BlenderRigPose.Normalize(Quaternion.Inverse(bone.restLocalRotation) * bone.transform.localRotation);
-            if (bone == control) { observedControl = bone.transform.localRotation; hasObservedControl = true; }
+            foreach (BlenderRigBone bone in bones)
+            {
+                if (!bone || !states.TryGetValue(bone, out BoneState state)) continue;
+                Matrix4x4 current = Pose(bone.transform);
+                Matrix4x4 input = Input(bone);
+                for (int row = 0; row < 3; row++)
+                    for (int column = 0; column < 4; column++)
+                        if (Mathf.Abs(input[row, column] - state.Input[row, column]) > 0.00001f) dirty = true;
+                bool changed = false;
+                for (int row = 0; row < 3 && !changed; row++)
+                    for (int column = 0; column < 4; column++)
+                        if (Mathf.Abs(current[row, column] - state.Solved[row, column]) > 0.00001f) { changed = true; break; }
+                if (changed) CaptureBoneEdit(bone);
+            }
+        }
+
+        internal void CaptureBoneEdit(BlenderRigBone bone)
+        {
+            if (!bone) return;
+            Matrix4x4 basis = states.TryGetValue(bone, out BoneState state)
+                ? state.Input * state.Solved.inverse * Pose(bone.transform)
+                : Matrix4x4.TRS(bone.restLocalPosition, bone.restLocalRotation, bone.restLocalScale).inverse * Pose(bone.transform);
+            BlenderRigPose.Decompose(basis, out bone.inputPosition, out bone.inputRotation, out bone.inputScale);
+            RememberSolved(bone);
             dirty = true;
         }
 
-        internal void SetControlInput(BlenderRigBone bone, Quaternion value)
+        internal void CaptureBoneEdit(BlenderRigBone bone, Matrix4x4 originalPose, Matrix4x4 originalInput)
         {
-            if (!bone || !bone.isControl) return;
-            bone.inputRotation = BlenderRigPose.Normalize(value);
-            bone.transform.localRotation = bone.restLocalRotation * bone.inputRotation;
-            if (bone == control) { observedControl = bone.transform.localRotation; hasObservedControl = true; }
+            if (!bone) return;
+            Matrix4x4 basis = originalInput * originalPose.inverse * Pose(bone.transform);
+            BlenderRigPose.Decompose(basis, out bone.inputPosition, out bone.inputRotation, out bone.inputScale);
+            RememberSolved(bone);
+            dirty = true;
+        }
+
+        internal void SetBoneInput(BlenderRigBone bone, Vector3 position, Quaternion rotation, Vector3 scale)
+        {
+            if (!bone) return;
+            bone.inputPosition = position; bone.inputRotation = BlenderRigPose.Normalize(rotation); bone.inputScale = scale;
+            Matrix4x4 local = Matrix4x4.TRS(bone.restLocalPosition, bone.restLocalRotation, bone.restLocalScale) * Input(bone);
+            BlenderRigPose.Decompose(local, out Vector3 localPosition, out Quaternion localRotation, out Vector3 localScale);
+            bone.transform.localPosition = localPosition; bone.transform.localRotation = localRotation; bone.transform.localScale = localScale;
+            RememberSolved(bone);
             dirty = true;
         }
 
         private void OnDisable()
         {
-            definition = null; bones = null; control = null;
-            initialized = false; hasObservedControl = false; failed = false; error = null;
+            definition = null; bones = null; states.Clear();
+            initialized = false; failed = false; error = null;
         }
     }
 
@@ -165,31 +305,6 @@ namespace UnityExplorer.Runtime
             return new Quaternion(value.x / magnitude, value.y / magnitude, value.z / magnitude, value.w / magnitude);
         }
 
-        private static Quaternion FromBlender(Quaternion value) => Normalize(new Quaternion(-value.x, -value.z, -value.y, value.w));
-        private static Quaternion ToBlender(Quaternion value) => Normalize(new Quaternion(-value.x, -value.z, -value.y, value.w));
-
-        private static Quaternion EulerXYZ(float x, float y, float z)
-        {
-            double cx = Math.Cos(x * 0.5), sx = Math.Sin(x * 0.5), cy = Math.Cos(y * 0.5), sy = Math.Sin(y * 0.5),
-                cz = Math.Cos(z * 0.5), sz = Math.Sin(z * 0.5);
-            return Normalize(new Quaternion((float)(sx * cy * cz - cx * sy * sz), (float)(cx * sy * cz + sx * cy * sz),
-                (float)(cx * cy * sz - sx * sy * cz), (float)(cx * cy * cz + sx * sy * sz)));
-        }
-
-        private static Quaternion ApplyLimits(Quaternion unity, IList<BlenderRigDefinition.RotationLimit> limits)
-        {
-            if (limits.Count == 0) return unity;
-            Quaternion q = ToBlender(unity);
-            double x = Math.Atan2(2.0 * (q.w * q.x + q.y * q.z), 1.0 - 2.0 * (q.x * q.x + q.y * q.y));
-            double y = Math.Asin(Math.Max(-1.0, Math.Min(1.0, 2.0 * (q.w * q.y - q.z * q.x))));
-            double z = Math.Atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-            var angles = new[] { x, y, z };
-            foreach (BlenderRigDefinition.RotationLimit limit in limits)
-                for (int axis = 0; axis < 3; axis++)
-                    if (limit.Enabled[axis]) angles[axis] = Math.Max(limit.Min[axis], Math.Min(limit.Max[axis], angles[axis]));
-            return FromBlender(EulerXYZ((float)angles[0], (float)angles[1], (float)angles[2]));
-        }
-
         internal static void Evaluate(BlenderRigDefinition rig, BlenderRigBone[] bones)
         {
             if (bones == null || bones.Length != rig.Bones.Length) throw new InvalidDataException("The Blender bone hierarchy changed.");
@@ -198,11 +313,7 @@ namespace UnityExplorer.Runtime
                 BlenderRigDefinition.Bone data = rig.Bones[index];
                 BlenderRigBone marker = bones[index];
                 if (!marker) throw new InvalidDataException("A Blender bone was destroyed: " + data.Name);
-                Matrix4x4 basis = Swap(Matrix(data.Basis));
-                Decompose(basis, out Vector3 translation, out Quaternion rotation, out Vector3 scale);
-                if (marker.isControl) rotation = Normalize(marker.inputRotation);
-                rotation = ApplyLimits(rotation, data.RotationLimits);
-                Matrix4x4 local = RestLocal(rig, index) * Matrix4x4.TRS(translation, rotation, scale);
+                Matrix4x4 local = RestLocal(rig, index) * Matrix4x4.TRS(marker.inputPosition, Normalize(marker.inputRotation), marker.inputScale);
                 Decompose(local, out Vector3 position, out Quaternion localRotation, out Vector3 localScale);
                 marker.transform.localPosition = position;
                 marker.transform.localRotation = localRotation;
@@ -321,7 +432,7 @@ namespace UnityExplorer.Runtime
             Decompose(Swap(Matrix(rig.ObjectMatrix)), out Vector3 objectPosition, out Quaternion objectRotation, out Vector3 objectScale);
             root.transform.localPosition = objectPosition; root.transform.localRotation = objectRotation; root.transform.localScale = objectScale;
             var link = root.AddComponent<BlenderRigLink>();
-            link.file = relativeFile; link.objectName = armature; link.rigData = rig.Data;
+            link.file = relativeFile; link.objectName = armature; link.rigData = rig.Data; link.sourceTicks = rig.SourceTicks;
             var made = new BlenderRigBone[rig.Bones.Length];
             foreach (int index in rig.Order)
             {
@@ -329,13 +440,11 @@ namespace UnityExplorer.Runtime
                 var obj = new GameObject(item.Name);
                 obj.transform.SetParent(item.Parent < 0 ? root.transform : made[item.Parent].transform, false);
                 BlenderRigBone marker = obj.AddComponent<BlenderRigBone>();
-                marker.boneName = item.Name; marker.length = item.Length; marker.isControl = item.Name == "Control";
+                marker.boneName = item.Name; marker.length = item.Length;
                 Matrix4x4 rest = RestLocal(rig, index);
-                Decompose(rest, out _, out Quaternion restRotation, out _);
-                marker.restLocalRotation = restRotation;
+                Decompose(rest, out marker.restLocalPosition, out marker.restLocalRotation, out marker.restLocalScale);
                 Matrix4x4 basis = Swap(Matrix(item.Basis));
-                Decompose(basis, out _, out Quaternion input, out _);
-                if (marker.isControl) marker.inputRotation = input;
+                Decompose(basis, out marker.inputPosition, out marker.inputRotation, out marker.inputScale);
                 Decompose(rest * basis, out Vector3 position, out Quaternion rotation, out Vector3 scale);
                 obj.transform.localPosition = position; obj.transform.localRotation = rotation; obj.transform.localScale = scale;
                 made[index] = marker;

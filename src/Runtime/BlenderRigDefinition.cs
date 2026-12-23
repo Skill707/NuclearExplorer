@@ -8,7 +8,6 @@ namespace UnityExplorer.Runtime
     /// <summary>Data extracted from a .blend; it is also saved inside the aircraft prefab.</summary>
     internal sealed class BlenderRigDefinition
     {
-        internal sealed class RotationLimit { internal bool[] Enabled; internal float[] Min, Max; }
         internal sealed class Constraint
         {
             internal int Tip, Target, Pole, Chain, Iterations;
@@ -21,7 +20,6 @@ namespace UnityExplorer.Runtime
             internal int Parent, Flags, LimitMask;
             internal float Length, Stretch;
             internal float[] Rest, Basis, Min, Max, Stiffness;
-            internal readonly List<RotationLimit> RotationLimits = new();
             internal readonly List<Constraint> Constraints = new();
         }
         internal sealed class Tree
@@ -32,6 +30,7 @@ namespace UnityExplorer.Runtime
         }
 
         internal string Data, Name;
+        internal long SourceTicks;
         internal float[] ObjectMatrix;
         internal Bone[] Bones;
         internal int[] Order;
@@ -67,16 +66,10 @@ namespace UnityExplorer.Runtime
                     if (locks[axis] == 0f) bone.Flags |= 1 << axis;
                     if (limits[axis] != 0f) bone.LimitMask |= 1 << axis;
                 }
-                foreach (XElement limit in node.Elements("limit_rotation"))
-                {
-                    float[] enabled = Numbers((string)limit.Attribute("enabled"), 3);
-                    bone.RotationLimits.Add(new RotationLimit { Enabled = enabled.Select(value => value != 0f).ToArray(),
-                        Min = Numbers((string)limit.Attribute("minimum"), 3), Max = Numbers((string)limit.Attribute("maximum"), 3) });
-                }
                 indices.Add(bone.Name, i);
                 result.Bones[i] = bone;
             }
-            if (!indices.ContainsKey("Control")) throw new InvalidDataException("The armature has no Control bone.");
+            if (result.Bones.Length == 0) throw new InvalidDataException("The armature has no bones.");
             for (int i = 0; i < elements.Length; i++)
             {
                 Bone bone = result.Bones[i];

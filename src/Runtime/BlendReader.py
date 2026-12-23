@@ -73,8 +73,6 @@ def matrix(value):
 def add_rig(result, obj):
     if obj.pose.ik_solver != 'LEGACY':
         raise ValueError('Only Blender standard IK is supported: ' + obj.pose.ik_solver)
-    if 'Control' not in obj.pose.bones:
-        raise ValueError('The armature needs a Control bone')
     bpy.context.view_layer.update()
     rig = ET.SubElement(result, 'rig', name=encode(obj.name), object_matrix=matrix(obj.matrix_world))
     for pose in obj.pose.bones:
@@ -105,15 +103,8 @@ def add_rig(result, obj):
                               weight=format(constraint.weight, '.9g'), orientation_weight=format(constraint.orient_weight, '.9g'),
                               pole=encode(constraint.pole_subtarget) if constraint.pole_target else '',
                               pole_angle=format(constraint.pole_angle, '.9g'))
-            elif constraint.type == 'LIMIT_ROTATION':
-                if constraint.owner_space != 'LOCAL' or constraint.influence != 1:
-                    raise ValueError('Only full local rotation limits are supported: ' + bone.name)
-                ET.SubElement(node, 'limit_rotation',
-                              enabled=values((int(constraint.use_limit_x), int(constraint.use_limit_y), int(constraint.use_limit_z))),
-                              minimum=values((constraint.min_x, constraint.min_y, constraint.min_z)),
-                              maximum=values((constraint.max_x, constraint.max_y, constraint.max_z)))
-            else:
-                raise ValueError('Unsupported bone constraint ' + constraint.type + ' on ' + bone.name)
+            # Only IK is imported. Other Blender constraints, including Limit Rotation,
+            # do not constrain the game rig.
 
 
 if mode == 'list':
