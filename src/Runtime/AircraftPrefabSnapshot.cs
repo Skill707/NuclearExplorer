@@ -51,7 +51,11 @@ namespace UnityExplorer.Runtime
             }
 
             foreach (Node node in nodes) WriteNodeValues(node, context);
-            foreach (ComponentRecord component in components) WriteComponentValues(component, context);
+            foreach (ComponentRecord component in components)
+            {
+                WriteComponentValues(component, context);
+                if (ReferenceEquals(prefabs, PrefabCatalog.Copies)) PrefabCatalog.WriteAircraftBindings(component.Component, component.Data);
+            }
             return root;
         }
 
@@ -105,7 +109,11 @@ namespace UnityExplorer.Runtime
                 AircraftDataSerializer.AddPrefabObject(context, component.Id, component.Component);
 
             foreach (Node node in nodes) ReadNodeValues(node, context);
-            foreach (ComponentRecord component in components) ReadComponentValues(component, context);
+            foreach (ComponentRecord component in components)
+            {
+                ReadComponentValues(component, context);
+                if (ReferenceEquals(prefabs, PrefabCatalog.Copies)) PrefabCatalog.ReadAircraftBindings(component.Component, component.Data);
+            }
 
             // Remove original nodes/components deliberately removed from the edited template.
             // The holder is inactive, so these operations cannot activate gameplay scripts.

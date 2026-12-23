@@ -179,6 +179,7 @@ namespace UnityExplorer.Runtime
                 part = instantiate.Invoke(null, new object[] { source, prefabParent, false }) as GameObject;
                 if (!part) throw new InvalidOperationException("Could not copy the exported prefab.");
                 part.name = source.name;
+                PrefabCatalog.BindAircraftReferences(source, part, PrefabRoot);
                 staging = new GameObject("NuclearExplorer_ImportStaging");
                 staging.SetActive(false);
                 view = instantiate.Invoke(null, new object[] { part, staging.transform, false }) as GameObject;
@@ -191,6 +192,7 @@ namespace UnityExplorer.Runtime
                 foreach (Component joint in joints) UnityEngine.Object.Destroy(joint);
                 foreach (Component body in bodies) UnityEngine.Object.Destroy(body);
                 view.transform.SetParent(parent, false);
+                PrefabCatalog.BindAircraftReferences(source, view, PreviewRoot);
                 view.transform.localPosition = part.transform.localPosition;
                 view.transform.localRotation = part.transform.localRotation;
                 view.transform.localScale = part.transform.localScale;

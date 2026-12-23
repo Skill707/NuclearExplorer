@@ -369,7 +369,7 @@ namespace UnityExplorer.Helpers
             if (id != null && (int)id != 0) context.Read.Add((int)id, value);
         }
 
-        private static IEnumerable<FieldInfo> SerializableFields(Type type, string excluded)
+        internal static IEnumerable<FieldInfo> SerializableFields(Type type, string excluded)
         {
             for (Type current = type; current != null && current != typeof(object) && current != typeof(UnityEngine.Object)
                 && current != typeof(ScriptableObject); current = current.BaseType)
