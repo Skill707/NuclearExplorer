@@ -1378,47 +1378,58 @@ namespace UnityExplorer.Runtime
             message = "Part added; save the aircraft to keep it.";
         }
 
-        internal void AddBlenderPart(Mesh mesh, string name)
+        internal void AddBlenderParts(List<BlendMeshRegistry.Part> parts)
         {
-            if (!mesh) throw new InvalidOperationException("The Blender mesh is unavailable.");
+            if (parts == null || parts.Count == 0) throw new InvalidOperationException("The Blender hierarchy is empty.");
             var holder = new GameObject("NuclearExplorer_BlenderPartStaging");
             holder.SetActive(false);
             try
             {
-                var source = new GameObject(name);
-                source.transform.SetParent(holder.transform, false);
-                source.AddComponent<MeshFilter>().sharedMesh = mesh;
-                if (!BlendMeshRegistry.Describe(mesh, out string blendFile, out string blendObject))
-                    throw new InvalidOperationException("The Blender mesh source is unavailable.");
-                BlenderPartLink link = source.AddComponent<BlenderPartLink>();
-                link.file = blendFile;
-                link.objectName = blendObject;
                 Renderer reference = preview.PrefabRoot.GetComponentsInChildren<Renderer>(true).FirstOrDefault(item => item && item.sharedMaterial);
                 if (!reference) throw new InvalidOperationException("The aircraft has no material for the new part.");
-                source.AddComponent<MeshRenderer>().sharedMaterial = reference.sharedMaterial;
-                BoxCollider collider = source.AddComponent<BoxCollider>();
-                collider.center = mesh.bounds.center;
-                Vector3 size = mesh.bounds.size;
-                collider.size = new Vector3(Mathf.Max(0.01f, size.x), Mathf.Max(0.01f, size.y), Mathf.Max(0.01f, size.z));
                 Type aeroType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("AeroPart", false)).FirstOrDefault(t => t != null)
                     ?? throw new TypeLoadException("AeroPart");
                 Type jointType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("PartJoint", false)).FirstOrDefault(t => t != null)
                     ?? throw new TypeLoadException("PartJoint");
-                Component aero = source.AddComponent(aeroType);
                 const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
                 FieldInfo mass = aeroType.GetField("mass", flags) ?? throw new MissingFieldException("UnitPart.mass");
                 FieldInfo area = aeroType.GetField("wingArea", flags) ?? throw new MissingFieldException("AeroPart.wingArea");
                 FieldInfo joints = aeroType.GetField("joints", flags) ?? throw new MissingFieldException("AeroPart.joints");
-                object joint = Activator.CreateInstance(jointType);
-                (jointType.GetField("breakForce", flags) ?? throw new MissingFieldException("PartJoint.breakForce")).SetValue(joint, 100000f);
-                (jointType.GetField("breakTorque", flags) ?? throw new MissingFieldException("PartJoint.breakTorque")).SetValue(joint, 100000f);
-                Array jointArray = Array.CreateInstance(jointType, 1);
-                jointArray.SetValue(joint, 0);
-                joints.SetValue(aero, jointArray);
-                mass.SetValue(aero, 100f);
-                area.SetValue(aero, 1f);
-                AddExportedPart(source);
-                message = "Blender part added. Set mass and wing area, then save.";
+                FieldInfo connected = jointType.GetField("connectedPart", flags) ?? throw new MissingFieldException("PartJoint.connectedPart");
+                FieldInfo force = jointType.GetField("breakForce", flags) ?? throw new MissingFieldException("PartJoint.breakForce");
+                FieldInfo torque = jointType.GetField("breakTorque", flags) ?? throw new MissingFieldException("PartJoint.breakTorque");
+                var objects = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+                GameObject root = null;
+                foreach (BlendMeshRegistry.Part part in parts)
+                {
+                    if (!part.Mesh || objects.ContainsKey(part.Name)) throw new InvalidOperationException("Invalid Blender mesh: " + part.Name);
+                    GameObject parent = null;
+                    if (part.Parent != null && !objects.TryGetValue(part.Parent, out parent)) throw new InvalidOperationException("Blender parent is missing: " + part.Parent);
+                    var source = new GameObject(part.Name);
+                    source.transform.SetParent(parent ? parent.transform : holder.transform, false);
+                    source.transform.localPosition = parent ? part.Offset : Vector3.zero;
+                    if (!parent) { if (root) throw new InvalidOperationException("The Blender hierarchy has multiple roots."); root = source; }
+                    objects.Add(part.Name, source);
+                    source.AddComponent<MeshFilter>().sharedMesh = part.Mesh;
+                    if (!BlendMeshRegistry.Describe(part.Mesh, out string blendFile, out string blendObject)) throw new InvalidOperationException("The Blender mesh source is unavailable.");
+                    BlenderPartLink link = source.AddComponent<BlenderPartLink>();
+                    link.file = blendFile; link.objectName = blendObject; link.parentObject = part.Parent; link.sourceOffset = part.Offset;
+                    source.AddComponent<MeshRenderer>().sharedMaterial = reference.sharedMaterial;
+                    BoxCollider collider = source.AddComponent<BoxCollider>();
+                    collider.center = part.Mesh.bounds.center;
+                    Vector3 size = part.Mesh.bounds.size;
+                    collider.size = new Vector3(Mathf.Max(0.01f, size.x), Mathf.Max(0.01f, size.y), Mathf.Max(0.01f, size.z));
+                    Component aero = source.AddComponent(aeroType);
+                    object joint = Activator.CreateInstance(jointType);
+                    force.SetValue(joint, 100000f); torque.SetValue(joint, 100000f);
+                    if (parent) connected.SetValue(joint, parent.GetComponent(aeroType));
+                    Array jointArray = Array.CreateInstance(jointType, 1);
+                    jointArray.SetValue(joint, 0); joints.SetValue(aero, jointArray);
+                    mass.SetValue(aero, 100f); area.SetValue(aero, parent ? 0f : 1f);
+                }
+                if (!root) throw new InvalidOperationException("The Blender root is unavailable.");
+                AddExportedPart(root);
+                message = "Blender parts added. Set mass and wing areas, then save.";
             }
             finally { UnityEngine.Object.Destroy(holder); }
         }

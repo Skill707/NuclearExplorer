@@ -9,10 +9,13 @@ namespace UnityExplorer.Runtime
     /// <summary>Reads evaluated Blender meshes and refreshes shared Unity meshes after a file save.</summary>
     internal static class BlendMeshRegistry
     {
-        private sealed class Geometry { internal Vector3[] Vertices, Normals; internal Vector2[] UV; internal int[] Triangles; }
+        private sealed class Geometry { internal string Name, Parent; internal Vector3 Offset; internal Vector3[] Vertices, Normals; internal Vector2[] UV; internal int[] Triangles; }
+        internal sealed class Part { internal string Name, Parent; internal Vector3 Offset; internal Mesh Mesh; }
         private sealed class Entry
         {
             internal string File, Object;
+            internal string Parent;
+            internal Vector3 Offset;
             internal Mesh Mesh;
             internal DateTime LastWrite, PendingWrite;
             internal bool Busy;
@@ -21,9 +24,11 @@ namespace UnityExplorer.Runtime
         }
         private sealed class ListRequest { internal List<string> Result; internal string Error; internal Action<List<string>, string> Callback; internal bool Done; }
         private sealed class MeshRequest { internal string File, Object, Error; internal DateTime Version; internal Geometry Result; internal Action<Mesh, string> Callback; internal bool Done; }
+        private sealed class HierarchyRequest { internal string File, Error; internal DateTime Version; internal List<Geometry> Result; internal Action<List<Part>, string> Callback; internal bool Done; }
         private static readonly List<Entry> entries = new();
         private static readonly List<ListRequest> requests = new();
         private static readonly List<MeshRequest> meshRequests = new();
+        private static readonly List<HierarchyRequest> hierarchyRequests = new();
         private static readonly object gate = new();
         private static float nextScan;
 
@@ -55,8 +60,36 @@ namespace UnityExplorer.Runtime
             Geometry data = ReadGeometry(full, name);
             var mesh = new Mesh { name = "Blender: " + name };
             Apply(mesh, data);
-            entries.Add(new Entry { File = relative, Object = name, Mesh = mesh, LastWrite = version });
+            entries.Add(new Entry { File = relative, Object = name, Mesh = mesh, Parent = data.Parent, Offset = data.Offset, LastWrite = version });
             return mesh;
+        }
+
+        internal static void Preload(IEnumerable<XElement> references)
+        {
+            foreach (var group in references.GroupBy(item => (string)item.Attribute("file"), StringComparer.OrdinalIgnoreCase))
+            {
+                string relative = group.Key;
+                if (string.IsNullOrEmpty(relative)) throw new InvalidDataException("Blender mesh file is missing.");
+                string full = FullPath(relative);
+                if (!string.Equals(RelativePath(full), relative.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Invalid .blend path.");
+                string[] names = group.Select(item => (string)item.Attribute("object")).Distinct(StringComparer.Ordinal)
+                    .Where(name => !entries.Any(item => string.Equals(item.File, relative, StringComparison.OrdinalIgnoreCase) && item.Object == name && item.Mesh)).ToArray();
+                if (names.Length == 0) continue;
+                if (names.Any(string.IsNullOrEmpty)) throw new InvalidDataException("Blender object name is missing.");
+                DateTime version = File.GetLastWriteTimeUtc(full);
+                XElement data = RunBlender(full, "batch", string.Join("\0", names));
+                var failures = data.Elements("error").Select(item => Decode((string)item.Attribute("message"))).ToArray();
+                if (failures.Length > 0) throw new InvalidDataException("Could not load Blender objects: " + string.Join("; ", failures));
+                var geometry = data.Elements("mesh").Select(ParseGeometry).ToDictionary(item => item.Name, StringComparer.Ordinal);
+                foreach (string name in names)
+                {
+                    if (!geometry.TryGetValue(name, out Geometry item)) throw new InvalidDataException("Blender object is missing: " + name);
+                    var mesh = new Mesh { name = "Blender: " + name };
+                    Apply(mesh, item);
+                    entries.Add(new Entry { File = relative, Object = name, Mesh = mesh, Parent = item.Parent, Offset = item.Offset, LastWrite = version });
+                }
+            }
         }
 
         internal static void ListObjects(string file, Action<List<string>, string> callback)
@@ -91,11 +124,63 @@ namespace UnityExplorer.Runtime
             });
         }
 
+        internal static void RequestHierarchy(string file, string name, Action<List<Part>, string> callback)
+        {
+            string relative = RelativePath(file);
+            var request = new HierarchyRequest { File = relative, Callback = callback };
+            lock (gate) hierarchyRequests.Add(request);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    request.Version = File.GetLastWriteTimeUtc(file);
+                    XElement data = RunBlender(file, "hierarchy", name);
+                    request.Result = data.Elements("mesh").Select(ParseGeometry).ToList();
+                    if (request.Result.Count == 0 || request.Result[0].Name != name) throw new InvalidDataException("Blender returned an invalid hierarchy.");
+                }
+                catch (Exception ex) { request.Error = ex.Message; request.Result = null; }
+                lock (gate) request.Done = true;
+            });
+        }
+
         internal static void Update()
         {
             List<ListRequest> finished;
             lock (gate) { finished = requests.Where(r => r.Done).ToList(); foreach (var r in finished) requests.Remove(r); }
             foreach (ListRequest request in finished) request.Callback?.Invoke(request.Result, request.Error);
+            List<HierarchyRequest> finishedHierarchies;
+            lock (gate) { finishedHierarchies = hierarchyRequests.Where(r => r.Done).ToList(); foreach (var r in finishedHierarchies) hierarchyRequests.Remove(r); }
+            foreach (HierarchyRequest request in finishedHierarchies)
+            {
+                List<Part> parts = null; string error = request.Error;
+                if (request.Result != null)
+                    try
+                    {
+                        parts = new List<Part>();
+                        foreach (Geometry geometry in request.Result)
+                        {
+                            Entry existing = entries.FirstOrDefault(item => string.Equals(item.File, request.File, StringComparison.OrdinalIgnoreCase) && item.Object == geometry.Name && item.Mesh);
+                            Mesh mesh = existing?.Mesh;
+                            if (!mesh)
+                            {
+                                mesh = new Mesh { name = "Blender: " + geometry.Name };
+                                Apply(mesh, geometry);
+                                entries.Add(new Entry { File = request.File, Object = geometry.Name, Mesh = mesh, Parent = geometry.Parent, Offset = geometry.Offset, LastWrite = request.Version });
+                            }
+                            else if (existing.LastWrite != request.Version)
+                            {
+                                Apply(mesh, geometry);
+                                RefreshColliders(mesh);
+                                existing.Parent = geometry.Parent; existing.Offset = geometry.Offset;
+                                RefreshOffsets(existing);
+                                existing.LastWrite = request.Version;
+                            }
+                            parts.Add(new Part { Name = geometry.Name, Parent = geometry.Parent, Offset = geometry.Offset, Mesh = mesh });
+                        }
+                    }
+                    catch (Exception ex) { parts = null; error = ex.Message; }
+                request.Callback?.Invoke(parts, error);
+            }
             List<MeshRequest> finishedMeshes;
             lock (gate) { finishedMeshes = meshRequests.Where(r => r.Done).ToList(); foreach (var r in finishedMeshes) meshRequests.Remove(r); }
             foreach (MeshRequest request in finishedMeshes)
@@ -109,7 +194,7 @@ namespace UnityExplorer.Runtime
                     {
                         mesh = new Mesh { name = "Blender: " + request.Object };
                         Apply(mesh, request.Result);
-                        entries.Add(new Entry { File = request.File, Object = request.Object, Mesh = mesh, LastWrite = request.Version });
+                        entries.Add(new Entry { File = request.File, Object = request.Object, Mesh = mesh, Parent = request.Result.Parent, Offset = request.Result.Offset, LastWrite = request.Version });
                     }
                     request.Callback?.Invoke(mesh, null);
                 }
@@ -133,6 +218,8 @@ namespace UnityExplorer.Runtime
                     {
                         Apply(entry.Mesh, result);
                         RefreshColliders(entry.Mesh);
+                        entry.Parent = result.Parent; entry.Offset = result.Offset;
+                        RefreshOffsets(entry);
                         entry.LastWrite = version;
                         ExplorerCore.Log("Blender mesh updated: " + entry.File + " / " + entry.Object);
                     }
@@ -142,23 +229,41 @@ namespace UnityExplorer.Runtime
             }
             if (Time.realtimeSinceStartup < nextScan) return;
             nextScan = Time.realtimeSinceStartup + 1f;
-            foreach (Entry entry in entries.ToArray())
+            foreach (var group in entries.Where(entry => entry.Mesh).GroupBy(entry => entry.File, StringComparer.OrdinalIgnoreCase).ToArray())
             {
-                if (!entry.Mesh) continue;
-                string path = FullPath(entry.File);
+                string path = FullPath(group.Key);
                 if (!File.Exists(path)) continue;
                 DateTime version = File.GetLastWriteTimeUtc(path);
+                if (DateTime.UtcNow - version < TimeSpan.FromSeconds(1)) continue;
+                Entry[] pending;
                 lock (gate)
                 {
-                    if (entry.Busy || entry.PendingWrite != default || version == entry.LastWrite || DateTime.UtcNow - version < TimeSpan.FromSeconds(1)) continue;
-                    entry.Busy = true;
+                    if (group.Any(entry => entry.Busy || entry.PendingWrite != default)) continue;
+                    pending = group.Where(entry => version != entry.LastWrite).ToArray();
+                    if (pending.Length == 0) continue;
+                    foreach (Entry entry in pending) entry.Busy = true;
                 }
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
-                    Geometry result = null; string error = null;
-                    try { result = ReadGeometry(path, entry.Object); }
-                    catch (Exception ex) { error = ex.Message; }
-                    lock (gate) { entry.Result = result; entry.Error = error; entry.PendingWrite = version; entry.Busy = false; }
+                    var results = new Dictionary<string, Geometry>(StringComparer.Ordinal);
+                    var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+                    string commonError = null;
+                    try
+                    {
+                        XElement data = RunBlender(path, "batch", string.Join("\0", pending.Select(item => item.Object).ToArray()));
+                        foreach (XElement node in data.Elements("mesh")) { Geometry geometry = ParseGeometry(node); results.Add(geometry.Name, geometry); }
+                        foreach (XElement node in data.Elements("error"))
+                            errors.Add(Decode((string)node.Attribute("name")), Decode((string)node.Attribute("message")));
+                    }
+                    catch (Exception ex) { commonError = ex.Message; }
+                    lock (gate)
+                        foreach (Entry entry in pending)
+                        {
+                            results.TryGetValue(entry.Object, out Geometry result);
+                            errors.TryGetValue(entry.Object, out string error);
+                            entry.Result = result; entry.Error = error ?? commonError ?? "Blender returned no mesh for " + entry.Object;
+                            entry.PendingWrite = version; entry.Busy = false;
+                        }
                 });
             }
         }
@@ -197,14 +302,57 @@ namespace UnityExplorer.Runtime
             }
         }
 
+        private static void RefreshOffsets(Entry entry)
+        {
+            DesignerAircraftPreview preview = EncyclopediaDesignerMode.Preview;
+            foreach (UnityEngine.Object value in Resources.FindObjectsOfTypeAll(typeof(BlenderPartLink)))
+            {
+                BlenderPartLink link = value as BlenderPartLink;
+                if (!link || link.file != entry.File || link.objectName != entry.Object) continue;
+                bool isPrefab = false;
+                foreach (AircraftCatalog.Entry aircraft in AircraftCatalog.Entries)
+                {
+                    GameObject root = aircraft.Prefabs?.Copy(AircraftPrefabCopies.AircraftField);
+                    if (root && (link.transform == root.transform || link.transform.IsChildOf(root.transform))) { isPrefab = true; break; }
+                }
+                bool isPreview = preview != null && preview.TryGetPrefabTransform(link.transform, out _);
+                if (isPrefab || isPreview) ApplyOffset(link, entry);
+            }
+        }
+
+        internal static void RestoreOffset(BlenderPartLink link)
+        {
+            if (!link) return;
+            Entry entry = entries.FirstOrDefault(item => item.File == link.file && item.Object == link.objectName && item.Mesh);
+            if (entry != null) ApplyOffset(link, entry);
+        }
+
+        private static void ApplyOffset(BlenderPartLink link, Entry entry)
+        {
+            if (string.IsNullOrEmpty(link.parentObject) || link.parentObject != entry.Parent) return;
+            Vector3 delta = entry.Offset - link.sourceOffset;
+            if (delta.sqrMagnitude <= 0.0000000001f) return;
+            link.transform.localPosition += delta;
+            link.sourceOffset = entry.Offset;
+        }
+
         private static Geometry ReadGeometry(string file, string name)
         {
             XElement data = RunBlender(file, "mesh", name);
+            return ParseGeometry(data.Element("mesh") ?? throw new InvalidDataException("Blender returned no mesh."));
+        }
+
+        private static Geometry ParseGeometry(XElement data)
+        {
             float[] p = ParseFloats((string)data.Element("positions")), n = ParseFloats((string)data.Element("normals")), uv = ParseFloats((string)data.Element("uv"));
-            if (p.Length == 0 || p.Length % 9 != 0 || n.Length != p.Length || uv.Length != p.Length / 3 * 2)
+            float[] offset = ParseFloats((string)data.Attribute("offset"));
+            if (p.Length == 0 || p.Length % 9 != 0 || n.Length != p.Length || uv.Length != p.Length / 3 * 2 || offset.Length != 3)
                 throw new InvalidDataException("Blender returned invalid mesh data.");
             int count = p.Length / 3;
-            var result = new Geometry { Vertices = new Vector3[count], Normals = new Vector3[count], UV = new Vector2[count], Triangles = new int[count] };
+            string parent = (string)data.Attribute("parent");
+            var result = new Geometry { Name = Decode((string)data.Attribute("name")),
+                Parent = string.IsNullOrEmpty(parent) ? null : Decode(parent),
+                Offset = new Vector3(offset[0], offset[1], offset[2]), Vertices = new Vector3[count], Normals = new Vector3[count], UV = new Vector2[count], Triangles = new int[count] };
             for (int i = 0; i < count; i++)
             {
                 result.Vertices[i] = new Vector3(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
@@ -217,6 +365,8 @@ namespace UnityExplorer.Runtime
 
         private static float[] ParseFloats(string text) => (text ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(value => float.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
+
+        private static string Decode(string value) => Encoding.UTF8.GetString(Convert.FromBase64String(value));
 
         private static XElement RunBlender(string file, string mode, string objectName)
         {
@@ -263,6 +413,8 @@ namespace UnityExplorer.Runtime
     {
         public string file;
         public string objectName;
+        public string parentObject;
+        public Vector3 sourceOffset;
         public bool autoFitCollider = true;
     }
 }

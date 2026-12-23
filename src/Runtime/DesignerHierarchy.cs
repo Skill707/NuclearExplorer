@@ -158,13 +158,13 @@ namespace UnityExplorer.Runtime
             tool.ReportError("Reading Blender mesh...");
             try
             {
-                BlendMeshRegistry.RequestMesh(file, name, (mesh, error) =>
+                BlendMeshRegistry.RequestHierarchy(file, name, (parts, error) =>
                 {
                     if (!this || !tool || !preview.PreviewRoot) return;
                     if (error != null) { tool.ReportError("Could not load Blender mesh: " + error); return; }
                     try
                     {
-                        tool.AddBlenderPart(mesh, name);
+                        tool.AddBlenderParts(parts);
                         if (tool.Selected && tool.Selected.parent) expanded.Add(tool.Selected.parent);
                         Rebuild(false);
                     }

@@ -63,6 +63,7 @@ namespace UnityExplorer.Runtime
         {
             if (root == null) throw new InvalidDataException("Missing prefab snapshots.");
             if ((string)root.Attribute("version") != "1") throw new InvalidDataException("Unsupported prefab snapshot version.");
+            BlendMeshRegistry.Preload(root.Descendants("blendMesh"));
 
             var context = AircraftDataSerializer.CreatePrefabContext();
             if (!ReferenceEquals(prefabs, PrefabCatalog.Copies)) PrefabCatalog.AddReferences(context);
@@ -114,6 +115,9 @@ namespace UnityExplorer.Runtime
                 ReadComponentValues(component, context);
                 if (ReferenceEquals(prefabs, PrefabCatalog.Copies)) PrefabCatalog.ReadAircraftBindings(component.Component, component.Data);
             }
+            if (!ReferenceEquals(prefabs, PrefabCatalog.Copies))
+                foreach (ComponentRecord component in components)
+                    if (component.Component is BlenderPartLink link) BlendMeshRegistry.RestoreOffset(link);
 
             // Remove original nodes/components deliberately removed from the edited template.
             // The holder is inactive, so these operations cannot activate gameplay scripts.
