@@ -37,13 +37,28 @@ namespace NuclearExplorer.Rotor
         private static IEnumerable<CodeInstruction> UseRotorPlane(IEnumerable<CodeInstruction> instructions)
         {
             var right = AccessTools.PropertyGetter(typeof(Transform), "right");
-            var replacement = AccessTools.DeclaredMethod(typeof(RotorPlugin), nameof(HingeRightInRotorPlane));
+            var forward = AccessTools.PropertyGetter(typeof(Transform), "forward");
+            var hingeField = AccessTools.Field(typeof(SwashRotor), "hinge");
+            var pointVelocity = AccessTools.Method(typeof(Rigidbody), "GetPointVelocity", new[] { typeof(Vector3) });
+            var tangentReplacement = AccessTools.DeclaredMethod(typeof(RotorPlugin), nameof(HingeRightInRotorPlane));
+            var radialReplacement = AccessTools.DeclaredMethod(typeof(RotorPlugin), nameof(SampleRadialInRotorPlane));
             var code = instructions.ToList();
-            int count = code.Count(item => (item.opcode == OpCodes.Call || item.opcode == OpCodes.Callvirt) && Equals(item.operand, right));
-            if (count != 2) throw new InvalidOperationException("Unexpected SwashRotor.SampleForces geometry; rotor-plane patch was not installed.");
-            foreach (CodeInstruction instruction in code)
+            bool IsHingeGetter(int index, MethodInfo getter) => index > 0 &&
+                code[index - 1].opcode == OpCodes.Ldfld && Equals(code[index - 1].operand, hingeField) &&
+                (code[index].opcode == OpCodes.Call || code[index].opcode == OpCodes.Callvirt) && Equals(code[index].operand, getter);
+            int tangentCount = Enumerable.Range(0, code.Count).Count(i => IsHingeGetter(i, right));
+            int radialCount = Enumerable.Range(0, code.Count).Count(i => IsHingeGetter(i, forward));
+            int[] pointCalls = Enumerable.Range(1, code.Count - 1).Where(i =>
+                (code[i].opcode == OpCodes.Call || code[i].opcode == OpCodes.Callvirt) && Equals(code[i].operand, pointVelocity)).ToArray();
+            if (tangentCount != 2 || radialCount != 1 || pointCalls.Length != 1 ||
+                (code[pointCalls[0] - 1].opcode != OpCodes.Ldloc && code[pointCalls[0] - 1].opcode != OpCodes.Ldloc_S))
+                throw new InvalidOperationException("Unexpected SwashRotor.SampleForces geometry; rotor-plane patch was not installed.");
+            CodeInstruction samplePosition = code[pointCalls[0] - 1];
+            for (int i = 0; i < code.Count; i++)
             {
-                if ((instruction.opcode != OpCodes.Call && instruction.opcode != OpCodes.Callvirt) || !Equals(instruction.operand, right))
+                CodeInstruction instruction = code[i];
+                bool tangent = IsHingeGetter(i, right), radial = IsHingeGetter(i, forward);
+                if (!tangent && !radial)
                 {
                     yield return instruction;
                     continue;
@@ -52,16 +67,25 @@ namespace NuclearExplorer.Rotor
                 loadBlade.labels.AddRange(instruction.labels);
                 loadBlade.blocks.AddRange(instruction.blocks);
                 yield return loadBlade;
-                yield return new CodeInstruction(OpCodes.Call, replacement);
+                if (radial) yield return new CodeInstruction(samplePosition.opcode, samplePosition.operand);
+                yield return new CodeInstruction(OpCodes.Call, tangent ? tangentReplacement : radialReplacement);
             }
         }
         private static Vector3 HingeRightInRotorPlane(Transform hinge, SwashRotor blade)
         {
             if (!RotorShaft2.TryGetOwner(blade, out RotorShaft2 shaft)) return hinge.right;
             Vector3 axis = shaft.transform.up;
-            Vector3 radial = Vector3.ProjectOnPlane(hinge.forward, axis);
+            Vector3 midpoint = hinge.position + blade.transform.forward * (blade.GetLength() * 0.5f);
+            Vector3 radial = Vector3.ProjectOnPlane(midpoint - shaft.transform.position, axis);
             if (radial.sqrMagnitude < 0.00000001f) throw new InvalidOperationException("Blade direction is parallel to the rotor axis.");
             return Vector3.Cross(axis, radial).normalized;
+        }
+        private static Vector3 SampleRadialInRotorPlane(Transform hinge, SwashRotor blade, Vector3 samplePosition)
+        {
+            if (!RotorShaft2.TryGetOwner(blade, out RotorShaft2 shaft)) return hinge.forward;
+            Vector3 radial = Vector3.ProjectOnPlane(samplePosition - shaft.transform.position, shaft.transform.up);
+            if (radial.sqrMagnitude < 0.00000001f) throw new InvalidOperationException("A blade sample lies on the rotor axis.");
+            return radial.normalized;
         }
     }
 
@@ -88,6 +112,12 @@ namespace NuclearExplorer.Rotor
         private static readonly FieldInfo Collective = AccessTools.Field(typeof(RotorShaft), "swashPlateCollective");
         private static readonly FieldInfo CyclicTravel = AccessTools.Field(typeof(RotorShaft), "cyclicTravel");
         private static readonly FieldInfo CollectiveTravel = AccessTools.Field(typeof(RotorShaft), "collectiveTravel");
+        private static readonly FieldInfo MomentOfInertia = AccessTools.Field(typeof(RotorShaft), "momentOfInertia");
+        private static readonly FieldInfo EngineTorque = AccessTools.Field(typeof(RotorShaft), "torqueFromEngine");
+        private static readonly FieldInfo RotorTorque = AccessTools.Field(typeof(RotorShaft), "torqueFromRotors");
+        private static readonly FieldInfo BladeLength = AccessTools.Field(typeof(RotorShaft), "bladeLength");
+        private static readonly FieldInfo BladeMass = AccessTools.Field(typeof(RotorShaft), "bladeMass");
+        private static readonly FieldInfo BladeHubRadius = AccessTools.Field(typeof(SwashRotor), "hubRadius");
         private static readonly Dictionary<SwashRotor, RotorShaft2> Owners = new Dictionary<SwashRotor, RotorShaft2>();
         private BlenderRigBone control, rotor, swash;
         private SwashRotor[] blades;
@@ -96,6 +126,7 @@ namespace NuclearExplorer.Rotor
         private Vector3 positionNeutral, lastOffset;
         private long sourceTicks;
         private float lastSampleAngle = float.NaN, lastPitch, lastRoll, lastCollective;
+        private float nextOverspeedLog;
         private bool ready, failed;
 
         internal static bool TryGetOwner(SwashRotor blade, out RotorShaft2 shaft) => Owners.TryGetValue(blade, out shaft) && shaft;
@@ -135,6 +166,8 @@ namespace NuclearExplorer.Rotor
                 foreach (SwashRotor blade in blades) Owners.Add(blade, this);
                 GameAwake.Invoke(this, null);
                 ready = true;
+                Debug.Log("RotorShaft2 initialized: " + name + ", blades=" + blades.Length +
+                    ", inertia=" + MomentOfInertia.GetValue(this) + ", nominal RPM=" + GetMaxRPM() / 1.06f);
             }
             catch (Exception ex)
             {
@@ -145,8 +178,7 @@ namespace NuclearExplorer.Rotor
         }
         internal float BladeRadius(SwashRotor blade)
         {
-            Vector3 axis = rotor.transform.TransformDirection(Vector3.forward).normalized;
-            return Vector3.ProjectOnPlane(blade.hinge.position - rotor.transform.position, axis).magnitude;
+            return Vector3.ProjectOnPlane(blade.hinge.position - transform.position, transform.up).magnitude;
         }
         internal void SampleArmature()
         {
@@ -191,11 +223,32 @@ namespace NuclearExplorer.Rotor
                 blades[i].hinge.localPosition = Vector3.zero;
                 blades[i].hinge.rotation = Quaternion.LookRotation(radial, axis);
             }
+            // Setup caches each blade's radius, and RotorShaft.Awake caches the shaft inertia.
+            // Refresh both if the Blender edit moved the hinges relative to the actual shaft.
+            foreach (SwashRotor blade in blades) BladeHubRadius.SetValue(blade, BladeRadius(blade));
+            float radius = (float)BladeLength.GetValue(this) + BladeRadius(blades[0]);
+            MomentOfInertia.SetValue(this, 0.33333f * blades.Length * (float)BladeMass.GetValue(this) * radius * radius);
             sourceTicks = armature.sourceTicks;
             lastSampleAngle = float.NaN;
         }
         private void Update() { if (ready && !failed) try { GameUpdate.Invoke(this, null); } catch (Exception ex) { Fail(ex); } }
-        private void FixedUpdate() { if (ready && !failed) try { GameFixedUpdate.Invoke(this, null); } catch (Exception ex) { Fail(ex); } }
+        private void FixedUpdate()
+        {
+            if (!ready || failed) return;
+            try
+            {
+                GameFixedUpdate.Invoke(this, null);
+                float rpm = GetRPM();
+                if ((float.IsNaN(rpm) || float.IsInfinity(rpm) || Mathf.Abs(rpm) > GetMaxRPM() * 1.2f) && Time.unscaledTime >= nextOverspeedLog)
+                {
+                    nextOverspeedLog = Time.unscaledTime + 5f;
+                    Debug.LogWarning("RotorShaft2 overspeed: " + name + ", RPM=" + rpm +
+                        ", inertia=" + MomentOfInertia.GetValue(this) + ", engine torque=" + EngineTorque.GetValue(this) +
+                        ", blade torque=" + RotorTorque.GetValue(this) + ", collective=" + Collective.GetValue(this));
+                }
+            }
+            catch (Exception ex) { Fail(ex); }
+        }
         private void LateUpdate() { SampleArmature(); }
         private void OnDestroy() { if (blades != null) foreach (SwashRotor blade in blades) if (blade) Owners.Remove(blade); }
         private void Fail(Exception ex) { if (!failed) Debug.LogError("RotorShaft2: " + (ex.InnerException ?? ex)); failed = true; }
