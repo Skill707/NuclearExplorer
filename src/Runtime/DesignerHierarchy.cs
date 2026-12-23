@@ -25,6 +25,8 @@ namespace UnityExplorer.Runtime
         private readonly List<Row> rows = new();
         private readonly HashSet<Transform> expanded = new();
         private ScrollPool<DesignerHierarchyCell> scroll;
+        private Dropdown exportDropdown;
+        private readonly List<GameObject> exports = new();
         private DesignerHierarchyPanel panel;
         private GameObject body;
         private string filter = "";
@@ -53,11 +55,54 @@ namespace UnityExplorer.Runtime
             search.Component.textComponent.fontSize = 14;
             search.OnValueChanged += value => { filter = value?.Trim() ?? ""; Rebuild(true); };
 
+            GameObject exportList = UIFactory.CreateDropdown(body, "ExportedPrefabs", out exportDropdown, "Exported prefabs", 12, null);
+            SetRect((RectTransform)exportList.transform, new Vector2(0f, 1f), Vector2.one, new Vector2(6f, -66f), new Vector2(-104f, -37f));
+            ButtonRef add = UIFactory.CreateButton(body, "AddExportedPrefab", "Add");
+            SetRect((RectTransform)add.Component.transform, new Vector2(1f, 1f), Vector2.one, new Vector2(-98f, -66f), new Vector2(-54f, -37f));
+            add.OnClick += AddExport;
+            ButtonRef refresh = UIFactory.CreateButton(body, "RefreshExports", "↻");
+            SetRect((RectTransform)refresh.Component.transform, new Vector2(1f, 1f), Vector2.one, new Vector2(-50f, -66f), new Vector2(-6f, -37f));
+            refresh.OnClick += RefreshExports;
+            RefreshExports();
+
             scroll = UIFactory.CreateScrollPool<DesignerHierarchyCell>(body, "Parts", out GameObject scrollRoot, out _, new Color(0.09f, 0.09f, 0.09f));
-            SetRect((RectTransform)scrollRoot.transform, Vector2.zero, Vector2.one, new Vector2(4f, 4f), new Vector2(-4f, -39f));
+            SetRect((RectTransform)scrollRoot.transform, Vector2.zero, Vector2.one, new Vector2(4f, 4f), new Vector2(-4f, -71f));
             Rebuild(false);
             scroll.Initialize(this);
             StartCoroutine(ReadyAfterLayout());
+        }
+
+        private void RefreshExports()
+        {
+            int previous = exportDropdown.value - 1;
+            GameObject selected = previous >= 0 && previous < exports.Count ? exports[previous] : null;
+            exports.Clear();
+            exports.AddRange(PrefabCatalog.Prefabs);
+            var names = new List<string> { "Select exported prefab" };
+            names.AddRange(exports.Select(item => item.name));
+            exportDropdown.ClearOptions();
+            exportDropdown.AddOptions(names);
+            exportDropdown.value = selected ? exports.IndexOf(selected) + 1 : 0;
+            exportDropdown.RefreshShownValue();
+        }
+
+        private void AddExport()
+        {
+            try
+            {
+                int index = exportDropdown.value - 1;
+                if (index < 0 || index >= exports.Count || !exports[index])
+                    throw new InvalidOperationException("Select an exported prefab first.");
+                tool.AddExportedPart(exports[index]);
+                if (tool.Selected && tool.Selected.parent) expanded.Add(tool.Selected.parent);
+                Rebuild(false);
+            }
+            catch (Exception ex)
+            {
+                string message = ex.InnerException?.Message ?? ex.Message;
+                tool.ReportError("Could not add prefab: " + message);
+                ExplorerCore.LogWarning("Could not add exported prefab: " + ex);
+            }
         }
 
         private static void SetRect(RectTransform rect, Vector2 min, Vector2 max, Vector2 offsetMin, Vector2 offsetMax)

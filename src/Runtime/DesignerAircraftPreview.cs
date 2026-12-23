@@ -164,6 +164,56 @@ namespace UnityExplorer.Runtime
 
         internal void MarkChanged() => HasUnsavedChanges = true;
 
+        internal GameObject AddExportedPart(GameObject source, Transform parent)
+        {
+            if (!source || !parent || !TryGetPrefabTransform(parent, out Transform prefabParent) || !prefabParent)
+                throw new InvalidOperationException("Select an aircraft part and an exported prefab.");
+            MethodInfo instantiate = typeof(UnityEngine.Object).GetMethod("Instantiate", BindingFlags.Public | BindingFlags.Static,
+                null, new[] { typeof(UnityEngine.Object), typeof(Transform), typeof(bool) }, null)
+                ?? throw new MissingMethodException("UnityEngine.Object.Instantiate(Object, Transform, bool)");
+            GameObject part = null, view = null, staging = null;
+            var added = new Dictionary<Transform, Transform>();
+            var reverse = new Dictionary<Transform, Transform>();
+            try
+            {
+                part = instantiate.Invoke(null, new object[] { source, prefabParent, false }) as GameObject;
+                if (!part) throw new InvalidOperationException("Could not copy the exported prefab.");
+                part.name = source.name;
+                staging = new GameObject("NuclearExplorer_ImportStaging");
+                staging.SetActive(false);
+                view = instantiate.Invoke(null, new object[] { part, staging.transform, false }) as GameObject;
+                if (!view) throw new InvalidOperationException("Could not create the designer view of the imported part.");
+                view.SetActive(false);
+                BuildMapping(view.transform, part.transform, added, reverse);
+                var joints = new List<Component>();
+                var bodies = new List<Component>();
+                PrepareStatic(view.transform, joints, bodies);
+                foreach (Component joint in joints) UnityEngine.Object.Destroy(joint);
+                foreach (Component body in bodies) UnityEngine.Object.Destroy(body);
+                view.transform.SetParent(parent, false);
+                view.transform.localPosition = part.transform.localPosition;
+                view.transform.localRotation = part.transform.localRotation;
+                view.transform.localScale = part.transform.localScale;
+                foreach (var pair in added)
+                {
+                    prefabTransforms.Add(pair.Key, pair.Value);
+                    previewTransforms.Add(pair.Value, pair.Key);
+                    lastTransforms.Add(pair.Key, Capture(pair.Key));
+                }
+                view.SetActive(part.activeSelf);
+                MarkChanged();
+                return part;
+            }
+            catch
+            {
+                foreach (var pair in added) { prefabTransforms.Remove(pair.Key); previewTransforms.Remove(pair.Value); lastTransforms.Remove(pair.Key); }
+                if (view) UnityEngine.Object.Destroy(view);
+                if (part) UnityEngine.Object.Destroy(part);
+                throw;
+            }
+            finally { if (staging) UnityEngine.Object.Destroy(staging); }
+        }
+
         internal DeletedPart DeletePart(GameObject obj)
         {
             if (!obj || obj == PrefabRoot || !previewTransforms.TryGetValue(obj.transform, out Transform view) || !view)

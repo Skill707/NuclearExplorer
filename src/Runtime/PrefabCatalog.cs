@@ -74,12 +74,30 @@ namespace UnityExplorer.Runtime
             {
                 ExplorerCore.Log("Prefab export: preparing cloned components.");
                 RestoreSourceDefinitions(clone.transform);
+                ClearExternalSceneReferences(clone);
                 ExplorerCore.Log("Prefab export: saving shared library.");
                 Save();
                 ExplorerCore.Log("Prefab export: shared library saved.");
                 return clone;
             }
             catch { copies.RemoveExport(name); throw; }
+        }
+
+        private static void ClearExternalSceneReferences(GameObject root)
+        {
+            var included = new HashSet<UnityEngine.Object>();
+            foreach (Transform node in root.GetComponentsInChildren<Transform>(true))
+            {
+                included.Add(node.gameObject);
+                foreach (Component component in node.GetComponents<Component>()) if (component) included.Add(component);
+            }
+            foreach (Transform node in root.GetComponentsInChildren<Transform>(true))
+                foreach (Component component in node.GetComponents<Component>())
+                {
+                    if (!component) continue;
+                    if (component is MonoBehaviour) AircraftDataSerializer.ClearExternalSceneReferences(component, included);
+                    AircraftPrefabSnapshot.ClearExternalNativeReferences(component, included);
+                }
         }
 
         private static void RestoreSourceDefinitions(Transform node)

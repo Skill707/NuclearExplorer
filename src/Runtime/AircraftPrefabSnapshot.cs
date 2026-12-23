@@ -29,6 +29,7 @@ namespace UnityExplorer.Runtime
             var components = new List<ComponentRecord>();
             var context = AircraftDataSerializer.CreatePrefabContext();
             if (!ReferenceEquals(prefabs, PrefabCatalog.Copies)) PrefabCatalog.AddReferences(context);
+            else if (prefabs.Names.Any()) AircraftCatalog.AddGameResourceBaselines(context);
             AircraftDataSerializer.AddPrefabObject(context, "aircraft:definition", definition);
             AircraftDataSerializer.AddPrefabObject(context, "aircraft:parameters", parameters as UnityEngine.Object);
 
@@ -61,6 +62,7 @@ namespace UnityExplorer.Runtime
 
             var context = AircraftDataSerializer.CreatePrefabContext();
             if (!ReferenceEquals(prefabs, PrefabCatalog.Copies)) PrefabCatalog.AddReferences(context);
+            else if (prefabs.Names.Any()) AircraftCatalog.AddGameResourceBaselines(context);
             var originalObjects = new Dictionary<string, UnityEngine.Object>();
             var used = new HashSet<UnityEngine.Object>();
             var nodes = new List<Node>();
@@ -166,7 +168,7 @@ namespace UnityExplorer.Runtime
                 CollectLive(transform.GetChild(i), id + "/" + i.ToString(CultureInfo.InvariantCulture), data, prefabs, nodes, components, context);
         }
 
-        private static void CollectBaseline(Transform transform, string path, AircraftDataSerializer.Context context)
+        internal static void CollectBaseline(Transform transform, string path, AircraftDataSerializer.Context context)
         {
             Component[] list = transform.gameObject.GetComponents<Component>();
             for (int i = 0; i < list.Length; i++)
@@ -349,6 +351,19 @@ namespace UnityExplorer.Runtime
                 PropertyInfo property = component.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
                 if (property != null && property.CanRead && property.CanWrite && property.GetIndexParameters().Length == 0)
                     yield return property;
+            }
+        }
+
+        internal static void ClearExternalNativeReferences(Component component, HashSet<UnityEngine.Object> included)
+        {
+            foreach (PropertyInfo property in NativeProperties(component))
+            {
+                Type type = property.PropertyType;
+                if (!typeof(UnityEngine.Object).IsAssignableFrom(type) &&
+                    !(type.IsArray && typeof(UnityEngine.Object).IsAssignableFrom(type.GetElementType()))) continue;
+                object value = property.GetValue(component, null);
+                object cleaned = AircraftDataSerializer.ClearExternalValue(value, included, new HashSet<object>());
+                if (!ReferenceEquals(value, cleaned) || type.IsArray) property.SetValue(component, cleaned, null);
             }
         }
 

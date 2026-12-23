@@ -200,6 +200,24 @@ namespace UnityExplorer.Runtime
 
         internal static object SourceDefinition(Entry entry) => GetSource(entry.SourceKey);
 
+        internal static void AddGameResourceBaselines(AircraftDataSerializer.Context context)
+        {
+            object encyclopedia = GetEncyclopedia();
+            IList originals = GetList(encyclopedia, "aircraft");
+            foreach (object definition in originals)
+            {
+                if (!(definition is UnityEngine.Object asset) || !asset || FindByDefinition(definition) != null) continue;
+                string key = GetKey(definition);
+                if (string.IsNullOrEmpty(key)) continue;
+                string path = "game-aircraft/" + Uri.EscapeDataString(key);
+                AircraftDataSerializer.AddPrefabBaseline(context, definition, path + "/definition");
+                object parameters = ParametersOf(definition);
+                if (parameters != null) AircraftDataSerializer.AddPrefabBaseline(context, parameters, path + "/parameters");
+                GameObject prefab = Field(definition, AircraftPrefabCopies.AircraftField).GetValue(definition) as GameObject;
+                if (prefab) AircraftPrefabSnapshot.CollectBaseline(prefab.transform, path + "/prefab", context);
+            }
+        }
+
 
         internal static void Delete(Entry entry)
         {

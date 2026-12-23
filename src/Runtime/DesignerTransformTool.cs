@@ -1361,6 +1361,23 @@ namespace UnityExplorer.Runtime
             message = "Part removed";
         }
 
+        internal void AddExportedPart(GameObject source)
+        {
+            if (dragAxis >= 0) throw new InvalidOperationException("Finish moving the part first.");
+            Transform parent = selected ? selected : preview.PreviewRoot.transform;
+            GameObject imported = preview.AddExportedPart(source, parent);
+            DesignerAircraftPreview.DeletedPart part = preview.DeletePart(imported);
+            preview.RestorePart(part);
+            undoHistory.Add(new HistoryChange {
+                UndoAction = () => { preview.DetachPart(part); selected = null; RebuildSelection(); },
+                RedoAction = () => preview.RestorePart(part)
+            });
+            if (undoHistory.Count > HistoryLimit) undoHistory.RemoveAt(0);
+            redoHistory.Clear();
+            if (preview.TryGetPreviewTransform(imported.transform, out Transform view)) SelectPreviewPart(view);
+            message = "Part added; save the aircraft to keep it.";
+        }
+
         internal void RecordInspectorChange(object target, object before, object after, Action<object> setter)
         {
             if (!TracksInspectorTarget(target) || Equals(before, after)) return;

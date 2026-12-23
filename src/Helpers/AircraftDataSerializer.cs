@@ -49,6 +49,41 @@ namespace UnityExplorer.Helpers
         internal static void AddPrefabBaselineValue(Context context, object value, string path)
             => CollectBaseline(value, path, context, new HashSet<object>(new IdentityComparer()));
 
+        internal static void ClearExternalSceneReferences(object component, HashSet<UnityEngine.Object> included)
+        {
+            var visited = new HashSet<object>(new IdentityComparer());
+            ClearExternalMembers(component, included, visited);
+        }
+
+        private static void ClearExternalMembers(object value, HashSet<UnityEngine.Object> included, HashSet<object> visited)
+        {
+            if (value == null || (!value.GetType().IsValueType && !visited.Add(value))) return;
+            foreach (FieldInfo field in SerializableFields(value.GetType(), null))
+            {
+                if (!IsUnitySerializedFieldType(field.FieldType)) continue;
+                object oldValue = field.GetValue(value);
+                object newValue = ClearExternalValue(oldValue, included, visited);
+                if (!ReferenceEquals(oldValue, newValue) || field.FieldType.IsValueType) field.SetValue(value, newValue);
+            }
+        }
+
+        internal static object ClearExternalValue(object value, HashSet<UnityEngine.Object> included, HashSet<object> visited)
+        {
+            if (value == null) return null;
+            if (value is UnityEngine.Object asset)
+                return asset && !included.Contains(asset) && IsSceneObject(asset) ? null : value;
+            Type type = value.GetType();
+            if (IsScalar(type) || NativeValueProperties(type) != null) return value;
+            if (value is IList list)
+            {
+                if (!visited.Add(value)) return value;
+                for (int i = 0; i < list.Count; i++) list[i] = ClearExternalValue(list[i], included, visited);
+                return value;
+            }
+            ClearExternalMembers(value, included, visited);
+            return value;
+        }
+
         internal static XElement WritePrefabMembers(object component, Context context)
         {
             var root = new XElement("fields");
