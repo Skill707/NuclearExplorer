@@ -65,6 +65,9 @@ namespace UnityExplorer.Runtime
         private readonly LineRenderer[] lines = new LineRenderer[3];
         private readonly ButtonRef[] modeButtons = new ButtonRef[3];
         private readonly InputFieldRef[,] valueInputs = new InputFieldRef[3, 3];
+        private readonly InputFieldRef[] aeroValueInputs = new InputFieldRef[2];
+        private GameObject aeroValueRow;
+        private Component displayedAeroPart;
         private ButtonRef spaceButton;
         private ButtonRef pivotButton;
         private ButtonRef selectionButton;
@@ -763,6 +766,24 @@ namespace UnityExplorer.Runtime
             var statusRect = (RectTransform)status.transform;
             PositionRect(statusRect, 8f, -235f, 594f, 26f);
             status.raycastTarget = false;
+
+            aeroValueRow = UIFactory.CreateUIObject("AeroPartValues", toolbar);
+            PositionRect((RectTransform)aeroValueRow.transform, 5f, -265f, 600f, 25f);
+            string[] fieldNames = { "Mass", "WingArea" };
+            for (int i = 0; i < fieldNames.Length; i++)
+            {
+                int index = i;
+                float x = i * 295f;
+                Text label = UIFactory.CreateLabel(aeroValueRow, fieldNames[i] + "Label", fieldNames[i], TextAnchor.MiddleLeft, Color.white, true, 13);
+                PositionRect((RectTransform)label.transform, x, 0f, 80f, 24f, false);
+                label.raycastTarget = false;
+                InputFieldRef input = UIFactory.CreateInputField(aeroValueRow, fieldNames[i], "—");
+                PositionRect(input.Transform, x + 85f, 0f, 190f, 24f, false);
+                input.Component.textComponent.fontSize = 13;
+                input.Component.GetOnEndEdit().AddListener(value => ApplyAeroValue(index, value));
+                aeroValueInputs[i] = input;
+            }
+            aeroValueRow.SetActive(false);
         }
 
         private static void PositionRect(RectTransform rect, float x, float y, float width, float height, bool stretchWithToolbar = true)
@@ -1241,6 +1262,51 @@ namespace UnityExplorer.Runtime
                     if (input.Text != text) input.Text = text;
                 }
             }
+            UpdateAeroValues();
+        }
+
+        private Component SelectedOwnAeroPart()
+        {
+            if (!selected || !preview.TryGetPrefabTransform(selected, out Transform source) || !source) return null;
+            EnsureAeroMetadata();
+            return source.GetComponents(aeroPartType).FirstOrDefault(part => part && !preview.IsRemovedComponent(part));
+        }
+
+        private void UpdateAeroValues()
+        {
+            Component part = SelectedOwnAeroPart();
+            if (part != displayedAeroPart)
+                foreach (InputFieldRef input in aeroValueInputs)
+                    if (input.Component.isFocused) input.Component.DeactivateInputField();
+            displayedAeroPart = part;
+            if (aeroValueRow.activeSelf != (part != null)) aeroValueRow.SetActive(part != null);
+            if (!part) return;
+            FieldInfo[] fields = { massField, wingAreaField };
+            for (int i = 0; i < fields.Length; i++)
+            {
+                InputFieldRef input = aeroValueInputs[i];
+                if (input.Component.isFocused) continue;
+                string value = ((float)fields[i].GetValue(part)).ToString("G9", CultureInfo.InvariantCulture);
+                if (input.Text != value) input.Text = value;
+            }
+        }
+
+        private void ApplyAeroValue(int index, string text)
+        {
+            Component part = displayedAeroPart;
+            if (!part || part != SelectedOwnAeroPart()) return;
+            if ((!float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) &&
+                 !float.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value)) || float.IsNaN(value) || float.IsInfinity(value))
+            {
+                message = "Enter a valid number.";
+                return;
+            }
+            FieldInfo field = index == 0 ? massField : wingAreaField;
+            float before = (float)field.GetValue(part);
+            if (before.Equals(value)) return;
+            field.SetValue(part, value);
+            RecordInspectorChange(part, before, value, updated => field.SetValue(part, updated));
+            message = null;
         }
 
         private void ApplyInput(int row, int axis, string text)

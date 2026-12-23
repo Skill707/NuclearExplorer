@@ -209,13 +209,13 @@ namespace UnityExplorer.Runtime
         public DesignerPanel(UIBase owner) : base(owner) { }
         public override string Name => "Aircraft Designer";
         public override int MinWidth => 620;
-        public override int MinHeight => 310;
+        public override int MinHeight => 340;
         public override Vector2 DefaultAnchorMin => new Vector2(0.25f, 0.05f);
         public override Vector2 DefaultAnchorMax => new Vector2(0.75f, 0.35f);
         public override void SetDefaultSizeAndPosition()
         {
             Vector2 screen = DesignerWindowLayout.CanvasSize(Rect);
-            const float width = 630f, height = 310f, margin = DesignerWindowLayout.Margin;
+            const float width = 630f, height = 340f, margin = DesignerWindowLayout.Margin;
             float left = DesignerWindowLayout.SideBySide(screen.x)
                 ? margin + DesignerWindowLayout.HierarchyWidth + margin +
                     (screen.x - (margin + DesignerWindowLayout.HierarchyWidth + margin) - width - margin) * 0.5f

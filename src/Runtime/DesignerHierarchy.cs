@@ -348,7 +348,7 @@ namespace UnityExplorer.Runtime
         {
             Vector2 screen = DesignerWindowLayout.CanvasSize(Rect);
             const float top = 42f;
-            float bottom = DesignerWindowLayout.SideBySide(screen.x) ? DesignerWindowLayout.Margin : 310f + DesignerWindowLayout.Margin * 2f;
+            float bottom = DesignerWindowLayout.SideBySide(screen.x) ? DesignerWindowLayout.Margin : 340f + DesignerWindowLayout.Margin * 2f;
             float height = Mathf.Clamp(screen.y - top - bottom, MinHeight, 540f);
             Rect.anchorMin = Rect.anchorMax = new Vector2(0f, 1f);
             Rect.pivot = new Vector2(0f, 1f);
