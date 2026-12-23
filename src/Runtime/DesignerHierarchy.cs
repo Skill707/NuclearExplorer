@@ -182,7 +182,7 @@ namespace UnityExplorer.Runtime
                             Rebuild(false);
                         }
                         catch (Exception ex) { tool.ReportError("Could not add armature: " + (ex.InnerException?.Message ?? ex.Message)); ExplorerCore.LogWarning(ex); }
-                    });
+                    }, includeMeshes: true);
                 }
                 catch (Exception ex) { tool.ReportError("Could not load armature: " + ex.Message); }
                 return;

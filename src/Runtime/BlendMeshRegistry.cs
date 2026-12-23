@@ -9,8 +9,8 @@ namespace UnityExplorer.Runtime
     /// <summary>Reads evaluated Blender meshes and refreshes shared Unity meshes after a file save.</summary>
     internal static class BlendMeshRegistry
     {
-        private sealed class Geometry { internal string Name, Parent; internal Vector3 Offset; internal Vector3[] Vertices, Normals; internal Vector2[] UV; internal int[] Triangles; }
-        internal sealed class Part { internal string Name, Parent; internal Vector3 Offset; internal Mesh Mesh; }
+        private sealed class Geometry { internal string Name, Parent, Armature, RigParentBone; internal Vector3 Offset; internal Vector3[] Vertices, Normals; internal Vector2[] UV; internal int[] Triangles; internal string[] Bones; internal BoneWeight[] Weights; internal Matrix4x4[] BindPoses; internal Matrix4x4 SkinLocal, RigLocal; }
+        internal sealed class Part { internal string Name, Parent, RigParentBone; internal Vector3 Offset; internal Matrix4x4 RigLocal; internal Mesh Mesh; }
         internal sealed class BlendObject { internal string Name; internal bool IsArmature; }
         private sealed class Entry
         {
@@ -21,12 +21,13 @@ namespace UnityExplorer.Runtime
             internal DateTime LastWrite, PendingWrite;
             internal bool Busy;
             internal Geometry Result;
+            internal Geometry Current;
             internal string Error;
         }
         private sealed class ListRequest { internal List<BlendObject> Result; internal string Error; internal Action<List<BlendObject>, string> Callback; internal bool Done; }
         private sealed class MeshRequest { internal string File, Object, Error; internal DateTime Version; internal Geometry Result; internal Action<Mesh, string> Callback; internal bool Done; }
         private sealed class HierarchyRequest { internal string File, Error; internal DateTime Version; internal List<Geometry> Result; internal Action<List<Part>, string> Callback; internal bool Done; }
-        private sealed class RigRequest { internal string Error, Data; internal long SourceTicks; internal Action<BlenderRigDefinition, string> Callback; internal bool Done; }
+        private sealed class RigRequest { internal string File, Error, Data; internal List<Geometry> Meshes; internal long SourceTicks; internal Action<BlenderRigDefinition, string> Callback; internal bool Done; }
         private sealed class RigWatch { internal string File, Name; internal long AttemptTicks; internal float RetryAfter; internal bool Busy; internal BlenderRigDefinition Pending; }
         private static readonly List<Entry> entries = new();
         private static readonly List<ListRequest> requests = new();
@@ -71,7 +72,7 @@ namespace UnityExplorer.Runtime
             Geometry data = ReadGeometry(full, name);
             var mesh = new Mesh { name = "Blender: " + name };
             Apply(mesh, data);
-            entries.Add(new Entry { File = relative, Object = name, Mesh = mesh, Parent = data.Parent, Offset = data.Offset, LastWrite = version });
+            entries.Add(new Entry { File = relative, Object = name, Mesh = mesh, Parent = data.Parent, Offset = data.Offset, Current = data, LastWrite = version });
             return mesh;
         }
 
@@ -98,7 +99,7 @@ namespace UnityExplorer.Runtime
                     if (!geometry.TryGetValue(name, out Geometry item)) throw new InvalidDataException("Blender object is missing: " + name);
                     var mesh = new Mesh { name = "Blender: " + name };
                     Apply(mesh, item);
-                    entries.Add(new Entry { File = relative, Object = name, Mesh = mesh, Parent = item.Parent, Offset = item.Offset, LastWrite = version });
+                    entries.Add(new Entry { File = relative, Object = name, Mesh = mesh, Parent = item.Parent, Offset = item.Offset, Current = item, LastWrite = version });
                 }
             }
         }
@@ -156,21 +157,22 @@ namespace UnityExplorer.Runtime
             });
         }
 
-        internal static void RequestRig(string file, string name, Action<BlenderRigDefinition, string> callback)
+        internal static void RequestRig(string file, string name, Action<BlenderRigDefinition, string> callback, bool includeMeshes = false)
         {
-            RelativePath(file);
-            var request = new RigRequest { Callback = callback };
+            string relative = RelativePath(file);
+            var request = new RigRequest { File = relative, Callback = callback };
             lock (gate) rigRequests.Add(request);
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try
                 {
                     long before = File.GetLastWriteTimeUtc(file).Ticks;
-                    XElement data = RunBlender(file, "rig", name);
+                    XElement data = RunBlender(file, includeMeshes ? "rig_with_meshes" : "rig", name);
                     request.SourceTicks = File.GetLastWriteTimeUtc(file).Ticks;
                     if (request.SourceTicks != before) throw new IOException("The Blender file changed while it was being read.");
                     request.Data = (data.Element("rig") ?? throw new InvalidDataException("Blender returned no armature."))
                         .ToString(SaveOptions.DisableFormatting);
+                    if (includeMeshes) request.Meshes = data.Elements("mesh").Select(ParseGeometry).ToList();
                 }
                 catch (Exception ex) { request.Error = ex.Message; }
                 lock (gate) request.Done = true;
@@ -188,7 +190,31 @@ namespace UnityExplorer.Runtime
             {
                 BlenderRigDefinition rig = null; string error = request.Error;
                 if (request.Data != null)
-                    try { rig = BlenderRigDefinition.Read(request.Data); rig.SourceTicks = request.SourceTicks; }
+                    try
+                    {
+                        rig = BlenderRigDefinition.Read(request.Data); rig.SourceTicks = request.SourceTicks;
+                        if (request.Meshes != null)
+                        {
+                            rig.ImportedMeshes = new List<Part>();
+                            foreach (Geometry geometry in request.Meshes)
+                            {
+                                Entry existing = entries.FirstOrDefault(item => string.Equals(item.File, request.File, StringComparison.OrdinalIgnoreCase) && item.Object == geometry.Name && item.Mesh);
+                                Mesh mesh = existing?.Mesh;
+                                if (!mesh)
+                                {
+                                    mesh = new Mesh { name = "Blender: " + geometry.Name };
+                                    Apply(mesh, geometry);
+                                    entries.Add(new Entry { File = request.File, Object = geometry.Name, Mesh = mesh, Parent = geometry.Parent, Offset = geometry.Offset, Current = geometry, LastWrite = new DateTime(request.SourceTicks, DateTimeKind.Utc) });
+                                }
+                                else if (existing.LastWrite.Ticks != request.SourceTicks)
+                                {
+                                    Apply(mesh, geometry); existing.Current = geometry; existing.LastWrite = new DateTime(request.SourceTicks, DateTimeKind.Utc);
+                                    RefreshSkinBindings(existing);
+                                }
+                                rig.ImportedMeshes.Add(new Part { Name = geometry.Name, Mesh = mesh, RigLocal = geometry.RigLocal, RigParentBone = geometry.RigParentBone });
+                            }
+                        }
+                    }
                     catch (Exception ex) { error = ex.Message; }
                 request.Callback?.Invoke(rig, error);
             }
@@ -210,11 +236,12 @@ namespace UnityExplorer.Runtime
                             {
                                 mesh = new Mesh { name = "Blender: " + geometry.Name };
                                 Apply(mesh, geometry);
-                                entries.Add(new Entry { File = request.File, Object = geometry.Name, Mesh = mesh, Parent = geometry.Parent, Offset = geometry.Offset, LastWrite = request.Version });
+                                entries.Add(new Entry { File = request.File, Object = geometry.Name, Mesh = mesh, Parent = geometry.Parent, Offset = geometry.Offset, Current = geometry, LastWrite = request.Version });
                             }
                             else if (existing.LastWrite != request.Version)
                             {
                                 Apply(mesh, geometry);
+                                existing.Current = geometry;
                                 RefreshColliders(mesh);
                                 existing.Parent = geometry.Parent; existing.Offset = geometry.Offset;
                                 RefreshOffsets(existing);
@@ -239,7 +266,7 @@ namespace UnityExplorer.Runtime
                     {
                         mesh = new Mesh { name = "Blender: " + request.Object };
                         Apply(mesh, request.Result);
-                        entries.Add(new Entry { File = request.File, Object = request.Object, Mesh = mesh, Parent = request.Result.Parent, Offset = request.Result.Offset, LastWrite = request.Version });
+                        entries.Add(new Entry { File = request.File, Object = request.Object, Mesh = mesh, Parent = request.Result.Parent, Offset = request.Result.Offset, Current = request.Result, LastWrite = request.Version });
                     }
                     request.Callback?.Invoke(mesh, null);
                 }
@@ -262,6 +289,8 @@ namespace UnityExplorer.Runtime
                     try
                     {
                         Apply(entry.Mesh, result);
+                        entry.Current = result;
+                        RefreshSkinBindings(entry);
                         RefreshColliders(entry.Mesh);
                         entry.Parent = result.Parent; entry.Offset = result.Offset;
                         RefreshOffsets(entry);
@@ -275,6 +304,7 @@ namespace UnityExplorer.Runtime
             if (Time.realtimeSinceStartup < nextScan) return;
             nextScan = Time.realtimeSinceStartup + 1f;
             ScanRigUpdates();
+            foreach (Entry entry in entries.Where(item => item.Mesh && item.Current?.Bones != null)) RefreshSkinBindings(entry);
             foreach (var group in entries.Where(entry => entry.Mesh).GroupBy(entry => entry.File, StringComparer.OrdinalIgnoreCase).ToArray())
             {
                 string path = FullPath(group.Key);
@@ -419,7 +449,51 @@ namespace UnityExplorer.Runtime
             mesh.normals = data.Normals;
             mesh.uv = data.UV;
             mesh.triangles = data.Triangles;
+            if (data.Weights != null) { mesh.boneWeights = data.Weights; mesh.bindposes = data.BindPoses; }
             mesh.RecalculateBounds();
+        }
+
+        internal static bool IsSkinned(Mesh mesh) => entries.Any(entry => entry.Mesh == mesh && entry.Current?.Bones != null);
+
+        internal static Transform[] SkinBones(Mesh mesh, BlenderRigLink rig, Transform identity)
+        {
+            Entry entry = entries.FirstOrDefault(item => item.Mesh == mesh && item.Current?.Bones != null)
+                ?? throw new InvalidOperationException("The Blender skin data is unavailable.");
+            Geometry data = entry.Current;
+            if (!rig || rig.file != entry.File || rig.objectName != data.Armature)
+                throw new InvalidOperationException("Select the matching Blender armature before adding this mesh: " + data.Armature);
+            var found = rig.SourceBones();
+            var bones = new Transform[data.Bones.Length + 1];
+            for (int i = 0; i < data.Bones.Length; i++)
+                bones[i] = found.TryGetValue(data.Bones[i], out BlenderRigBone bone) ? bone.transform
+                    : throw new InvalidDataException("Missing skin bone: " + data.Bones[i]);
+            bones[bones.Length - 1] = identity;
+            return bones;
+        }
+
+        internal static void BindSkin(SkinnedMeshRenderer renderer, BlenderRigLink rig)
+        {
+            Transform[] bones = SkinBones(renderer.sharedMesh, rig, renderer.transform);
+            renderer.bones = bones;
+            renderer.rootBone = rig.transform;
+            renderer.updateWhenOffscreen = true;
+            Bounds bounds = renderer.sharedMesh.bounds; bounds.Expand(100f); renderer.localBounds = bounds;
+        }
+
+        internal static void PositionSkin(Transform transform, Mesh mesh)
+        {
+            Geometry data = entries.First(item => item.Mesh == mesh).Current;
+            BlenderRigPose.Decompose(data.SkinLocal, out Vector3 position, out Quaternion rotation, out Vector3 scale);
+            transform.localPosition = position; transform.localRotation = rotation; transform.localScale = scale;
+        }
+
+        private static void RefreshSkinBindings(Entry entry)
+        {
+            if (entry.Current?.Bones == null) return;
+            foreach (SkinnedMeshRenderer renderer in Resources.FindObjectsOfTypeAll(typeof(SkinnedMeshRenderer)).OfType<SkinnedMeshRenderer>())
+                if (renderer && renderer.sharedMesh == entry.Mesh)
+                    try { BindSkin(renderer, renderer.GetComponentInParent<BlenderRigLink>()); }
+                    catch (Exception ex) { ExplorerCore.LogWarning("Could not bind Blender skin " + entry.Object + ": " + ex.Message); }
         }
 
         private static void RefreshColliders(Mesh mesh)
@@ -491,12 +565,45 @@ namespace UnityExplorer.Runtime
             var result = new Geometry { Name = Decode((string)data.Attribute("name")),
                 Parent = string.IsNullOrEmpty(parent) ? null : Decode(parent),
                 Offset = new Vector3(offset[0], offset[1], offset[2]), Vertices = new Vector3[count], Normals = new Vector3[count], UV = new Vector2[count], Triangles = new int[count] };
+            string rigLocal = (string)data.Attribute("rig_local");
+            if (!string.IsNullOrEmpty(rigLocal))
+            {
+                result.RigLocal = BlenderRigPose.Swap(BlenderRigPose.Matrix(ParseFloats(rigLocal)));
+                string bone = (string)data.Attribute("rig_parent_bone");
+                result.RigParentBone = string.IsNullOrEmpty(bone) ? null : Decode(bone);
+            }
             for (int i = 0; i < count; i++)
             {
                 result.Vertices[i] = new Vector3(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
                 result.Normals[i] = new Vector3(n[i * 3], n[i * 3 + 1], n[i * 3 + 2]);
                 result.UV[i] = new Vector2(uv[i * 2], uv[i * 2 + 1]);
                 result.Triangles[i] = i;
+            }
+            XElement skin = data.Element("skin");
+            if (skin != null)
+            {
+                XElement[] bones = skin.Elements("bone").ToArray();
+                float[] objectValues = ParseFloats((string)skin.Attribute("object_matrix"));
+                float[] translation = ParseFloats((string)skin.Attribute("mesh_translation"));
+                float[] weights = ParseFloats((string)skin.Element("weights"));
+                if (objectValues.Length != 16 || translation.Length != 3 || weights.Length != count * 8)
+                    throw new InvalidDataException("Invalid Blender skin data.");
+                Matrix4x4 rigObject = BlenderRigPose.Swap(BlenderRigPose.Matrix(objectValues));
+                Matrix4x4 meshPosition = Matrix4x4.TRS(new Vector3(translation[0], translation[2], translation[1]), Quaternion.identity, Vector3.one);
+                result.SkinLocal = rigObject.inverse * meshPosition;
+                result.Armature = Decode((string)skin.Attribute("armature"));
+                result.Bones = bones.Select(b => Decode((string)b.Attribute("name"))).ToArray();
+                result.BindPoses = new Matrix4x4[bones.Length + 1];
+                for (int i = 0; i < bones.Length; i++)
+                    result.BindPoses[i] = BlenderRigPose.Swap(BlenderRigPose.Matrix(ParseFloats((string)bones[i].Attribute("rest")))).inverse * result.SkinLocal;
+                result.BindPoses[bones.Length] = Matrix4x4.identity;
+                result.Weights = new BoneWeight[count];
+                for (int i = 0; i < count; i++)
+                {
+                    int j = i * 8;
+                    result.Weights[i] = new BoneWeight { boneIndex0 = (int)weights[j], weight0 = weights[j+1], boneIndex1 = (int)weights[j+2], weight1 = weights[j+3],
+                        boneIndex2 = (int)weights[j+4], weight2 = weights[j+5], boneIndex3 = (int)weights[j+6], weight3 = weights[j+7] };
+                }
             }
             return result;
         }

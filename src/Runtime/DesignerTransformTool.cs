@@ -1548,7 +1548,7 @@ namespace UnityExplorer.Runtime
             message = "Part removed";
         }
 
-        internal void AddExportedPart(GameObject source, Transform destination = null)
+        internal GameObject AddExportedPart(GameObject source, Transform destination = null)
         {
             if (dragAxis >= 0) throw new InvalidOperationException("Finish moving the part first.");
             Transform parent = destination ? destination : selected ? selected : preview.PreviewRoot.transform;
@@ -1563,6 +1563,7 @@ namespace UnityExplorer.Runtime
             redoHistory.Clear();
             if (preview.TryGetPreviewTransform(imported.transform, out Transform view)) SelectPreviewPart(view);
             message = "Part added; save the aircraft to keep it.";
+            return imported;
         }
 
         internal void AddBlenderParts(List<BlendMeshRegistry.Part> parts)
@@ -1572,6 +1573,20 @@ namespace UnityExplorer.Runtime
             holder.SetActive(false);
             try
             {
+                bool skinned = parts.Any(part => BlendMeshRegistry.IsSkinned(part.Mesh));
+                if (skinned && (parts.Count != 1 || !BlendMeshRegistry.IsSkinned(parts[0].Mesh)))
+                    throw new InvalidOperationException("Add each skinned mesh separately under its armature.");
+                BlenderRigLink viewRig = skinned && selected ? selected.GetComponentInParent<BlenderRigLink>() : null;
+                if (skinned && !viewRig) throw new InvalidOperationException("Select the matching armature or one of its bones before adding the mesh.");
+                BlenderRigLink prefabRig = null;
+                if (skinned && (!preview.TryGetPrefabTransform(viewRig.transform, out Transform rigPrefabTransform) ||
+                    !(prefabRig = rigPrefabTransform.GetComponent<BlenderRigLink>())))
+                    throw new InvalidOperationException("The matching prefab armature is unavailable.");
+                if (skinned)
+                {
+                    BlendMeshRegistry.SkinBones(parts[0].Mesh, viewRig, viewRig.transform);
+                    BlendMeshRegistry.SkinBones(parts[0].Mesh, prefabRig, prefabRig.transform);
+                }
                 Renderer reference = preview.PrefabRoot.GetComponentsInChildren<Renderer>(true).FirstOrDefault(item => item && item.sharedMaterial);
                 if (!reference) throw new InvalidOperationException("The aircraft has no material for the new part.");
                 Type aeroType = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("AeroPart", false)).FirstOrDefault(t => t != null)
@@ -1597,11 +1612,17 @@ namespace UnityExplorer.Runtime
                     source.transform.localPosition = parent ? part.Offset : Vector3.zero;
                     if (!parent) { if (root) throw new InvalidOperationException("The Blender hierarchy has multiple roots."); root = source; }
                     objects.Add(part.Name, source);
-                    source.AddComponent<MeshFilter>().sharedMesh = part.Mesh;
+                    if (!skinned) source.AddComponent<MeshFilter>().sharedMesh = part.Mesh;
                     if (!BlendMeshRegistry.Describe(part.Mesh, out string blendFile, out string blendObject)) throw new InvalidOperationException("The Blender mesh source is unavailable.");
                     BlenderPartLink link = source.AddComponent<BlenderPartLink>();
                     link.file = blendFile; link.objectName = blendObject; link.parentObject = part.Parent; link.sourceOffset = part.Offset;
-                    source.AddComponent<MeshRenderer>().sharedMaterial = reference.sharedMaterial;
+                    if (skinned)
+                    {
+                        var renderer = source.AddComponent<SkinnedMeshRenderer>();
+                        renderer.sharedMesh = part.Mesh; renderer.sharedMaterial = reference.sharedMaterial;
+                        BlendMeshRegistry.PositionSkin(source.transform, part.Mesh);
+                    }
+                    else source.AddComponent<MeshRenderer>().sharedMaterial = reference.sharedMaterial;
                     BoxCollider collider = source.AddComponent<BoxCollider>();
                     collider.center = part.Mesh.bounds.center;
                     Vector3 size = part.Mesh.bounds.size;
@@ -1615,7 +1636,14 @@ namespace UnityExplorer.Runtime
                     mass.SetValue(aero, 100f); area.SetValue(aero, parent ? 0f : 1f);
                 }
                 if (!root) throw new InvalidOperationException("The Blender root is unavailable.");
-                AddExportedPart(root);
+                GameObject imported = AddExportedPart(root, skinned ? viewRig.transform : null);
+                if (skinned)
+                {
+                    SkinnedMeshRenderer renderer = imported.GetComponent<SkinnedMeshRenderer>();
+                    BlendMeshRegistry.BindSkin(renderer, prefabRig);
+                    if (!preview.TryGetPreviewTransform(imported.transform, out Transform view)) throw new InvalidOperationException("The designer mesh is unavailable.");
+                    BlendMeshRegistry.BindSkin(view.GetComponent<SkinnedMeshRenderer>(), viewRig);
+                }
                 message = "Blender parts added. Set mass and wing areas, then save.";
             }
             finally { UnityEngine.Object.Destroy(holder); }
@@ -1629,8 +1657,37 @@ namespace UnityExplorer.Runtime
             try
             {
                 GameObject armature = BlenderRigPose.Create(rig, BlendMeshRegistry.RelativePath(file), name, holder.transform);
+                BlenderRigLink armatureLink = armature.GetComponent<BlenderRigLink>();
+                var bones = armatureLink.SourceBones();
+                Renderer reference = preview.PrefabRoot.GetComponentsInChildren<Renderer>(true).FirstOrDefault(item => item && item.sharedMaterial);
+                if (rig.ImportedMeshes != null && rig.ImportedMeshes.Count > 0 && !reference)
+                    throw new InvalidOperationException("The aircraft has no material for the Blender meshes.");
+                foreach (BlendMeshRegistry.Part part in rig.ImportedMeshes ?? new List<BlendMeshRegistry.Part>())
+                {
+                    Transform parent = armature.transform;
+                    if (!string.IsNullOrEmpty(part.RigParentBone))
+                        parent = bones.TryGetValue(part.RigParentBone, out BlenderRigBone bone) ? bone.transform
+                            : throw new InvalidDataException("Missing Blender parent bone: " + part.RigParentBone);
+                    var meshObject = new GameObject(part.Name);
+                    meshObject.transform.SetParent(parent, false);
+                    BlenderRigPose.Decompose(part.RigLocal, out Vector3 position, out Quaternion rotation, out Vector3 scale);
+                    meshObject.transform.localPosition = position; meshObject.transform.localRotation = rotation; meshObject.transform.localScale = scale;
+                    BlenderPartLink meshLink = meshObject.AddComponent<BlenderPartLink>();
+                    meshLink.file = BlendMeshRegistry.RelativePath(file); meshLink.objectName = part.Name; meshLink.autoFitCollider = false;
+                    if (BlendMeshRegistry.IsSkinned(part.Mesh))
+                    {
+                        SkinnedMeshRenderer skin = meshObject.AddComponent<SkinnedMeshRenderer>();
+                        skin.sharedMesh = part.Mesh; skin.sharedMaterial = reference.sharedMaterial;
+                        BlendMeshRegistry.BindSkin(skin, armatureLink);
+                    }
+                    else
+                    {
+                        meshObject.AddComponent<MeshFilter>().sharedMesh = part.Mesh;
+                        meshObject.AddComponent<MeshRenderer>().sharedMaterial = reference.sharedMaterial;
+                    }
+                }
                 AddExportedPart(armature, destination);
-                message = "Armature added. Select a bone to edit it, then save.";
+                message = "Armature and linked meshes added. Select a bone to edit it, then save.";
             }
             finally { UnityEngine.Object.Destroy(holder); }
         }

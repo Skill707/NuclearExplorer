@@ -2,6 +2,7 @@ import base64
 import bpy
 import sys
 import xml.etree.ElementTree as ET
+from mathutils import Matrix
 
 
 def encode(text):
@@ -24,6 +25,16 @@ def add_mesh(parent, obj, parent_obj):
     node = ET.SubElement(parent, 'mesh', name=encode(obj.name), parent=encode(parent_obj.name) if parent_obj else '')
     offset = obj.matrix_world.translation - parent_obj.matrix_world.translation if parent_obj else (0.0, 0.0, 0.0)
     node.set('offset', ' '.join(format(v, '.9g') for v in (offset[0], offset[2], offset[1])))
+    armatures = [m for m in obj.modifiers if m.type == 'ARMATURE' and m.show_viewport and m.object]
+    if len(armatures) > 1:
+        raise ValueError('Multiple armature modifiers are not supported: ' + obj.name)
+    armature = armatures[0].object if armatures else None
+    if armature and (armatures[0].use_deform_preserve_volume or armatures[0].vertex_group or not armatures[0].use_vertex_groups):
+        raise ValueError('Unsupported armature modifier options on ' + obj.name)
+    # Read the undeformed mesh, but retain other modifiers and vertex group weights.
+    if armature:
+        armatures[0].show_viewport = False
+        bpy.context.view_layer.update()
     evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
     mesh = evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=bpy.context.evaluated_depsgraph_get())
     try:
@@ -32,7 +43,10 @@ def add_mesh(parent, obj, parent_obj):
         transform = obj.matrix_world.to_3x3()
         normal_transform = transform.inverted_safe().transposed()
         mirrored = transform.determinant() < 0.0
-        positions, normals, texcoords = [], [], []
+        positions, normals, texcoords, weights = [], [], [], []
+        bone_names = [b.name for b in armature.data.bones if b.use_deform] if armature else []
+        bone_indices = {name: index for index, name in enumerate(bone_names)}
+        groups = {g.index: bone_indices[g.name] for g in obj.vertex_groups if g.name in bone_indices}
         # Blender is Z-up and right-handed; the target frame is Y-up and left-handed.
         for triangle in mesh.loop_triangles:
             order = (triangle.loops[0], triangle.loops[1], triangle.loops[2]) if mirrored else (triangle.loops[0], triangle.loops[2], triangle.loops[1])
@@ -45,13 +59,33 @@ def add_mesh(parent, obj, parent_obj):
                 normals.extend((n.x, n.z, n.y))
                 t = uv[loop_index].uv if uv else (0.0, 0.0)
                 texcoords.extend((t[0], t[1]))
+                if armature:
+                    influences = sorted(((groups[g.group], g.weight) for g in vertex.groups if g.group in groups and g.weight > 0), key=lambda item: -item[1])
+                    if len(influences) > 4:
+                        raise ValueError('More than four bone weights on vertex of ' + obj.name)
+                    total = sum(weight for _, weight in influences)
+                    # A zero-weight vertex stays in mesh space through a dedicated identity bone.
+                    if not influences:
+                        influences = [(len(bone_names), 1.0)]
+                        total = 1.0
+                    influences += [(0, 0.0)] * (4 - len(influences))
+                    weights.extend((index, weight / total) for index, weight in influences)
         if not positions:
             raise ValueError('The selected object has no triangles: ' + obj.name)
         ET.SubElement(node, 'positions').text = ' '.join(format(v, '.9g') for v in positions)
         ET.SubElement(node, 'normals').text = ' '.join(format(v, '.9g') for v in normals)
         ET.SubElement(node, 'uv').text = ' '.join(format(v, '.9g') for v in texcoords)
+        if armature:
+            skin = ET.SubElement(node, 'skin', armature=encode(armature.name), object_matrix=matrix(armature.matrix_world),
+                                 mesh_translation=values(obj.matrix_world.translation))
+            for name in bone_names:
+                ET.SubElement(skin, 'bone', name=encode(name), rest=matrix(armature.data.bones[name].matrix_local))
+            ET.SubElement(skin, 'weights').text = ' '.join(str(index) + ' ' + format(weight, '.9g') for index, weight in weights)
     finally:
         evaluated.to_mesh_clear()
+        if armature:
+            armatures[0].show_viewport = True
+            bpy.context.view_layer.update()
 
 
 def add_descendants(parent, obj, mesh_parent):
@@ -139,6 +173,26 @@ elif mode == 'rig':
     if obj is None or obj.type != 'ARMATURE':
         raise ValueError('Armature not found: ' + name)
     add_rig(result, obj)
+elif mode == 'rig_with_meshes':
+    name = base64.b64decode(args[1]).decode('utf-8')
+    obj = bpy.data.objects.get(name)
+    if obj is None or obj.type != 'ARMATURE':
+        raise ValueError('Armature not found: ' + name)
+    add_rig(result, obj)
+    for child in sorted(bpy.data.objects, key=lambda item: item.name.casefold()):
+        if child.type != 'MESH':
+            continue
+        ancestor = child.parent
+        while ancestor is not None and ancestor != obj:
+            ancestor = ancestor.parent
+        if ancestor != obj and not any(m.type == 'ARMATURE' and m.show_viewport and m.object == obj for m in child.modifiers):
+            continue
+        add_mesh(result, child, None)
+        node = result[-1]
+        bone_name = child.parent_bone if child.parent == obj and child.parent_type == 'BONE' and node.find('skin') is None else ''
+        parent_matrix = obj.matrix_world @ obj.pose.bones[bone_name].matrix if bone_name else obj.matrix_world
+        node.set('rig_parent_bone', encode(bone_name) if bone_name else '')
+        node.set('rig_local', matrix(parent_matrix.inverted_safe() @ Matrix.Translation(child.matrix_world.translation)))
 else:
     raise ValueError('Unknown mode: ' + mode)
 print('NUCLEAR_EXPLORER_BLEND_BEGIN')

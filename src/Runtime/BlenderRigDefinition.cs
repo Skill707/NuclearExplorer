@@ -31,6 +31,7 @@ namespace UnityExplorer.Runtime
 
         internal string Data, Name;
         internal long SourceTicks;
+        internal List<BlendMeshRegistry.Part> ImportedMeshes;
         internal float[] ObjectMatrix;
         internal Bone[] Bones;
         internal int[] Order;
