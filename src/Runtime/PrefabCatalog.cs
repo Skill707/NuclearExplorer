@@ -159,6 +159,11 @@ namespace UnityExplorer.Runtime
             if (partType == null || unitType == null) throw new TypeLoadException("Unit / UnitPart");
             Component aircraftUnit = aircraft.GetComponent(unitType);
             if (!aircraftUnit) throw new InvalidOperationException("The destination aircraft has no Unit component.");
+            Type aircraftType = FindType("Aircraft") ?? throw new TypeLoadException("Aircraft");
+            Component aircraftComponent = aircraft.GetComponent(aircraftType);
+            if (!aircraftComponent) throw new InvalidOperationException("The destination aircraft has no Aircraft component.");
+            foreach (MonoBehaviour component in clone.GetComponentsInChildren<MonoBehaviour>(true))
+                if (component) AircraftDataSerializer.BindAircraftFields(component, aircraftType, aircraftComponent);
             FieldInfo parentUnit = partType.GetField("parentUnit", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
                 ?? throw new MissingFieldException("UnitPart.parentUnit");
             foreach (Component part in clone.GetComponentsInChildren(partType, true))

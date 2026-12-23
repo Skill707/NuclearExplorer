@@ -84,6 +84,49 @@ namespace UnityExplorer.Helpers
             return value;
         }
 
+        internal static void BindAircraftFields(object component, Type aircraftType, UnityEngine.Object aircraft)
+        {
+            if (aircraftType == null || !aircraft || !aircraftType.IsInstanceOfType(aircraft))
+                throw new InvalidOperationException("The destination Aircraft is unavailable.");
+            BindAircraftMembers(component, aircraftType, aircraft, new HashSet<object>(new IdentityComparer()));
+        }
+
+        private static void BindAircraftMembers(object value, Type aircraftType, UnityEngine.Object aircraft, HashSet<object> visited)
+        {
+            if (value == null || (!value.GetType().IsValueType && !visited.Add(value))) return;
+            foreach (FieldInfo field in SerializableFields(value.GetType(), null))
+            {
+                if (!IsUnitySerializedFieldType(field.FieldType)) continue;
+                object oldValue = field.GetValue(value);
+                object newValue = BindAircraftValue(oldValue, field.FieldType, aircraftType, aircraft, visited);
+                if (!ReferenceEquals(oldValue, newValue) || field.FieldType.IsValueType) field.SetValue(value, newValue);
+            }
+        }
+
+        private static object BindAircraftValue(object value, Type declaredType, Type aircraftType, UnityEngine.Object aircraft, HashSet<object> visited)
+        {
+            if (aircraftType.IsAssignableFrom(declaredType))
+            {
+                if (!declaredType.IsInstanceOfType(aircraft))
+                    throw new InvalidOperationException("The destination aircraft is not compatible with " + declaredType.FullName + ".");
+                return aircraft;
+            }
+            if (value == null || value is UnityEngine.Object) return value;
+            Type type = value.GetType();
+            if (IsScalar(type) || NativeValueProperties(type) != null) return value;
+            if (value is IList list)
+            {
+                if (!visited.Add(value)) return value;
+                Type elementType = declaredType.IsArray ? declaredType.GetElementType() :
+                    declaredType.IsGenericType ? declaredType.GetGenericArguments()[0] : null;
+                if (elementType == null) return value;
+                for (int i = 0; i < list.Count; i++) list[i] = BindAircraftValue(list[i], elementType, aircraftType, aircraft, visited);
+                return value;
+            }
+            BindAircraftMembers(value, aircraftType, aircraft, visited);
+            return value;
+        }
+
         internal static XElement WritePrefabMembers(object component, Context context)
         {
             var root = new XElement("fields");
