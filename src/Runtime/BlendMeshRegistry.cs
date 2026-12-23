@@ -1,0 +1,268 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Threading;
+using System.Xml.Linq;
+
+namespace UnityExplorer.Runtime
+{
+    /// <summary>Reads evaluated Blender meshes and refreshes shared Unity meshes after a file save.</summary>
+    internal static class BlendMeshRegistry
+    {
+        private sealed class Geometry { internal Vector3[] Vertices, Normals; internal Vector2[] UV; internal int[] Triangles; }
+        private sealed class Entry
+        {
+            internal string File, Object;
+            internal Mesh Mesh;
+            internal DateTime LastWrite, PendingWrite;
+            internal bool Busy;
+            internal Geometry Result;
+            internal string Error;
+        }
+        private sealed class ListRequest { internal List<string> Result; internal string Error; internal Action<List<string>, string> Callback; internal bool Done; }
+        private sealed class MeshRequest { internal string File, Object, Error; internal DateTime Version; internal Geometry Result; internal Action<Mesh, string> Callback; internal bool Done; }
+        private static readonly List<Entry> entries = new();
+        private static readonly List<ListRequest> requests = new();
+        private static readonly List<MeshRequest> meshRequests = new();
+        private static readonly object gate = new();
+        private static float nextScan;
+
+        internal static string RelativePath(string file)
+        {
+            string root = Path.GetFullPath(AircraftCatalog.DirectoryPath).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string full = Path.GetFullPath(file);
+            if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !string.Equals(Path.GetExtension(full), ".blend", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The .blend file must be inside an aircraft folder.");
+            return full.Substring(root.Length).Replace('\\', '/');
+        }
+
+        private static string FullPath(string relative) => Path.GetFullPath(Path.Combine(AircraftCatalog.DirectoryPath, relative.Replace('/', Path.DirectorySeparatorChar)));
+        internal static bool Describe(Mesh mesh, out string file, out string name)
+        {
+            Entry entry = entries.FirstOrDefault(item => item.Mesh == mesh && mesh);
+            file = entry?.File; name = entry?.Object;
+            return entry != null;
+        }
+
+        internal static Mesh Load(string relative, string name)
+        {
+            string full = FullPath(relative);
+            if (!string.Equals(RelativePath(full), relative.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Invalid .blend path.");
+            Entry existing = entries.FirstOrDefault(item => string.Equals(item.File, relative, StringComparison.OrdinalIgnoreCase) && item.Object == name && item.Mesh);
+            if (existing != null) return existing.Mesh;
+            DateTime version = File.GetLastWriteTimeUtc(full);
+            Geometry data = ReadGeometry(full, name);
+            var mesh = new Mesh { name = "Blender: " + name };
+            Apply(mesh, data);
+            entries.Add(new Entry { File = relative, Object = name, Mesh = mesh, LastWrite = version });
+            return mesh;
+        }
+
+        internal static void ListObjects(string file, Action<List<string>, string> callback)
+        {
+            RelativePath(file);
+            var request = new ListRequest { Callback = callback };
+            lock (gate) requests.Add(request);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    XElement data = RunBlender(file, "list", null);
+                    request.Result = data.Elements("object").Select(x => Encoding.UTF8.GetString(Convert.FromBase64String((string)x.Attribute("name")))).ToList();
+                }
+                catch (Exception ex) { request.Error = ex.Message; }
+                lock (gate) request.Done = true;
+            });
+        }
+
+        internal static void RequestMesh(string file, string name, Action<Mesh, string> callback)
+        {
+            string relative = RelativePath(file);
+            Entry existing = entries.FirstOrDefault(item => string.Equals(item.File, relative, StringComparison.OrdinalIgnoreCase) && item.Object == name && item.Mesh);
+            if (existing != null) { callback(existing.Mesh, null); return; }
+            var request = new MeshRequest { File = relative, Object = name, Callback = callback };
+            lock (gate) meshRequests.Add(request);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { request.Version = File.GetLastWriteTimeUtc(file); request.Result = ReadGeometry(file, name); }
+                catch (Exception ex) { request.Error = ex.Message; }
+                lock (gate) request.Done = true;
+            });
+        }
+
+        internal static void Update()
+        {
+            List<ListRequest> finished;
+            lock (gate) { finished = requests.Where(r => r.Done).ToList(); foreach (var r in finished) requests.Remove(r); }
+            foreach (ListRequest request in finished) request.Callback?.Invoke(request.Result, request.Error);
+            List<MeshRequest> finishedMeshes;
+            lock (gate) { finishedMeshes = meshRequests.Where(r => r.Done).ToList(); foreach (var r in finishedMeshes) meshRequests.Remove(r); }
+            foreach (MeshRequest request in finishedMeshes)
+            {
+                try
+                {
+                    if (request.Result == null) { request.Callback?.Invoke(null, request.Error); continue; }
+                    Entry existing = entries.FirstOrDefault(item => string.Equals(item.File, request.File, StringComparison.OrdinalIgnoreCase) && item.Object == request.Object && item.Mesh);
+                    Mesh mesh = existing?.Mesh;
+                    if (!mesh)
+                    {
+                        mesh = new Mesh { name = "Blender: " + request.Object };
+                        Apply(mesh, request.Result);
+                        entries.Add(new Entry { File = request.File, Object = request.Object, Mesh = mesh, LastWrite = request.Version });
+                    }
+                    request.Callback?.Invoke(mesh, null);
+                }
+                catch (Exception ex) { request.Callback?.Invoke(null, ex.Message); }
+            }
+            foreach (Entry entry in entries.ToArray())
+            {
+                Geometry result = null; string error = null; DateTime version = default;
+                lock (gate)
+                {
+                    if (!entry.Busy && entry.PendingWrite != default)
+                    {
+                        result = entry.Result; error = entry.Error; version = entry.PendingWrite;
+                        entry.Result = null; entry.Error = null; entry.PendingWrite = default;
+                    }
+                }
+                if (version == default) continue;
+                if (result != null && entry.Mesh)
+                {
+                    try
+                    {
+                        Apply(entry.Mesh, result);
+                        RefreshColliders(entry.Mesh);
+                        entry.LastWrite = version;
+                        ExplorerCore.Log("Blender mesh updated: " + entry.File + " / " + entry.Object);
+                    }
+                    catch (Exception ex) { entry.LastWrite = version; ExplorerCore.LogWarning("Could not update Blender mesh: " + ex); }
+                }
+                else { entry.LastWrite = version; ExplorerCore.LogWarning("Blender mesh update failed: " + error); }
+            }
+            if (Time.realtimeSinceStartup < nextScan) return;
+            nextScan = Time.realtimeSinceStartup + 1f;
+            foreach (Entry entry in entries.ToArray())
+            {
+                if (!entry.Mesh) continue;
+                string path = FullPath(entry.File);
+                if (!File.Exists(path)) continue;
+                DateTime version = File.GetLastWriteTimeUtc(path);
+                lock (gate)
+                {
+                    if (entry.Busy || entry.PendingWrite != default || version == entry.LastWrite || DateTime.UtcNow - version < TimeSpan.FromSeconds(1)) continue;
+                    entry.Busy = true;
+                }
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    Geometry result = null; string error = null;
+                    try { result = ReadGeometry(path, entry.Object); }
+                    catch (Exception ex) { error = ex.Message; }
+                    lock (gate) { entry.Result = result; entry.Error = error; entry.PendingWrite = version; entry.Busy = false; }
+                });
+            }
+        }
+
+        private static void Apply(Mesh mesh, Geometry data)
+        {
+            mesh.Clear();
+            if (data.Vertices.Length > 65535)
+            {
+                PropertyInfo indexFormat = typeof(Mesh).GetProperty("indexFormat", BindingFlags.Public | BindingFlags.Instance)
+                    ?? throw new InvalidOperationException("This Unity version cannot load a mesh with more than 65535 vertices.");
+                indexFormat.SetValue(mesh, Enum.Parse(indexFormat.PropertyType, "UInt32"), null);
+            }
+            mesh.vertices = data.Vertices;
+            mesh.normals = data.Normals;
+            mesh.uv = data.UV;
+            mesh.triangles = data.Triangles;
+            mesh.RecalculateBounds();
+        }
+
+        private static void RefreshColliders(Mesh mesh)
+        {
+            foreach (UnityEngine.Object value in Resources.FindObjectsOfTypeAll(typeof(MeshFilter)))
+            {
+                MeshFilter filter = value as MeshFilter;
+                if (!filter || filter.sharedMesh != mesh) continue;
+                BlenderPartLink link = filter.GetComponent<BlenderPartLink>();
+                if (!link || !link.autoFitCollider) continue;
+                BoxCollider box = filter.GetComponent<BoxCollider>();
+                if (box)
+                {
+                    box.center = mesh.bounds.center;
+                    Vector3 size = mesh.bounds.size;
+                    box.size = new Vector3(Mathf.Max(0.01f, size.x), Mathf.Max(0.01f, size.y), Mathf.Max(0.01f, size.z));
+                }
+            }
+        }
+
+        private static Geometry ReadGeometry(string file, string name)
+        {
+            XElement data = RunBlender(file, "mesh", name);
+            float[] p = ParseFloats((string)data.Element("positions")), n = ParseFloats((string)data.Element("normals")), uv = ParseFloats((string)data.Element("uv"));
+            if (p.Length == 0 || p.Length % 9 != 0 || n.Length != p.Length || uv.Length != p.Length / 3 * 2)
+                throw new InvalidDataException("Blender returned invalid mesh data.");
+            int count = p.Length / 3;
+            var result = new Geometry { Vertices = new Vector3[count], Normals = new Vector3[count], UV = new Vector2[count], Triangles = new int[count] };
+            for (int i = 0; i < count; i++)
+            {
+                result.Vertices[i] = new Vector3(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+                result.Normals[i] = new Vector3(n[i * 3], n[i * 3 + 1], n[i * 3 + 2]);
+                result.UV[i] = new Vector2(uv[i * 2], uv[i * 2 + 1]);
+                result.Triangles[i] = i;
+            }
+            return result;
+        }
+
+        private static float[] ParseFloats(string text) => (text ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(value => float.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
+
+        private static XElement RunBlender(string file, string mode, string objectName)
+        {
+            if (!File.Exists(file)) throw new FileNotFoundException("Blender file is missing.", file);
+            string blenderRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Blender Foundation");
+            string executable = Directory.Exists(blenderRoot) ? Directory.GetDirectories(blenderRoot, "Blender *").OrderByDescending(x => x, StringComparer.OrdinalIgnoreCase)
+                .Select(x => Path.Combine(x, "blender.exe")).FirstOrDefault(File.Exists) : null;
+            if (executable == null) throw new FileNotFoundException("Blender was not found in Program Files/Blender Foundation.");
+            string script = Path.Combine(Path.GetTempPath(), "nuclearexplorer-blend-" + Guid.NewGuid().ToString("N") + ".py");
+            try
+            {
+                using (Stream source = typeof(BlendMeshRegistry).Assembly.GetManifestResourceStream("NuclearExplorer.BlendReader.py")
+                    ?? throw new InvalidOperationException("Blender reader is missing."))
+                using (var destination = new FileStream(script, FileMode.CreateNew))
+                {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = source.Read(buffer, 0, buffer.Length)) > 0) destination.Write(buffer, 0, count);
+                }
+                string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(objectName ?? ""));
+                var info = new ProcessStartInfo(executable, "-b -Y " + Quote(file) + " --python-exit-code 1 -P " + Quote(script) + " -- " + mode + " " + encoded)
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                using (var process = new Process { StartInfo = info })
+                {
+                    var errors = new StringBuilder();
+                    process.ErrorDataReceived += (sender, eventArgs) => { if (eventArgs.Data != null) lock (errors) errors.AppendLine(eventArgs.Data); };
+                    if (!process.Start()) throw new InvalidOperationException("Could not start Blender.");
+                    process.BeginErrorReadLine();
+                    string output = process.StandardOutput.ReadToEnd();
+                    process.WaitForExit();
+                    if (process.ExitCode != 0) throw new InvalidOperationException("Blender could not read " + Path.GetFileName(file) + ": " + errors);
+                    const string begin = "NUCLEAR_EXPLORER_BLEND_BEGIN", end = "NUCLEAR_EXPLORER_BLEND_END";
+                    int start = output.LastIndexOf(begin, StringComparison.Ordinal), finish = output.LastIndexOf(end, StringComparison.Ordinal);
+                    if (start < 0 || finish <= start) throw new InvalidDataException("Blender returned no mesh data.");
+                    return XElement.Parse(output.Substring(start + begin.Length, finish - start - begin.Length).Trim());
+                }
+            }
+            finally { if (File.Exists(script)) File.Delete(script); }
+        }
+        private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
+    }
+
+    public sealed class BlenderPartLink : MonoBehaviour
+    {
+        public string file;
+        public string objectName;
+        public bool autoFitCollider = true;
+    }
+}

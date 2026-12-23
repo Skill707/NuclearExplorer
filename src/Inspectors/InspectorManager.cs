@@ -2,6 +2,7 @@
 using UnityExplorer.Inspectors;
 using UnityExplorer.UI;
 using UnityExplorer.UI.Panels;
+using UnityExplorer.Runtime;
 using UniverseLib.UI.ObjectPool;
 
 namespace UnityExplorer
@@ -23,6 +24,12 @@ namespace UnityExplorer
                 return;
 
             obj = obj.TryCast();
+
+            // Designer's scene model is only a preview; inspect the corresponding
+            // prefab object so component edits are included when the aircraft is saved.
+            if (EncyclopediaDesignerMode.Tool && EncyclopediaDesignerMode.Preview != null &&
+                EncyclopediaDesignerMode.Preview.TryGetPrefabInspectorObject(obj, out object prefabObject))
+                obj = prefabObject;
 
             if (TryFocusActiveInspector(obj))
             {

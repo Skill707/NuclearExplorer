@@ -26,7 +26,10 @@ namespace UnityExplorer.Runtime
         private readonly HashSet<Transform> expanded = new();
         private ScrollPool<DesignerHierarchyCell> scroll;
         private Dropdown exportDropdown;
+        private Dropdown blendFilesDropdown, blendObjectsDropdown;
         private readonly List<GameObject> exports = new();
+        private readonly List<string> blendFiles = new(), blendObjects = new();
+        private bool refreshingBlendFiles;
         private DesignerHierarchyPanel panel;
         private GameObject body;
         private string filter = "";
@@ -65,11 +68,110 @@ namespace UnityExplorer.Runtime
             refresh.OnClick += RefreshExports;
             RefreshExports();
 
+            GameObject files = UIFactory.CreateDropdown(body, "BlenderFiles", out blendFilesDropdown, "Select .blend", 12, null);
+            SetRect((RectTransform)files.transform, new Vector2(0f, 1f), Vector2.one, new Vector2(6f, -98f), new Vector2(-54f, -69f));
+            ButtonRef refreshBlend = UIFactory.CreateButton(body, "RefreshBlendFiles", "↻");
+            SetRect((RectTransform)refreshBlend.Component.transform, new Vector2(1f, 1f), Vector2.one, new Vector2(-50f, -98f), new Vector2(-6f, -69f));
+            refreshBlend.OnClick += RefreshBlendFiles;
+            GameObject objects = UIFactory.CreateDropdown(body, "BlenderObjects", out blendObjectsDropdown, "Select Blender object", 12, null);
+            SetRect((RectTransform)objects.transform, new Vector2(0f, 1f), Vector2.one, new Vector2(6f, -130f), new Vector2(-54f, -101f));
+            ButtonRef addBlend = UIFactory.CreateButton(body, "AddBlenderObject", "Add");
+            SetRect((RectTransform)addBlend.Component.transform, new Vector2(1f, 1f), Vector2.one, new Vector2(-50f, -130f), new Vector2(-6f, -101f));
+            addBlend.OnClick += AddBlendObject;
+            blendFilesDropdown.onValueChanged.AddListener(_ => ScanBlendFile());
+            RefreshBlendFiles();
+
             scroll = UIFactory.CreateScrollPool<DesignerHierarchyCell>(body, "Parts", out GameObject scrollRoot, out _, new Color(0.09f, 0.09f, 0.09f));
-            SetRect((RectTransform)scrollRoot.transform, Vector2.zero, Vector2.one, new Vector2(4f, 4f), new Vector2(-4f, -71f));
+            SetRect((RectTransform)scrollRoot.transform, Vector2.zero, Vector2.one, new Vector2(4f, 4f), new Vector2(-4f, -135f));
             Rebuild(false);
             scroll.Initialize(this);
             StartCoroutine(ReadyAfterLayout());
+        }
+
+        private void RefreshBlendFiles()
+        {
+            refreshingBlendFiles = true;
+            try
+            {
+                string previous = SelectedBlendFile();
+                blendFiles.Clear();
+                string directory = preview.Aircraft.StorageDirectory;
+                if (Directory.Exists(directory)) blendFiles.AddRange(Directory.GetFiles(directory, "*.blend").OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+                blendFilesDropdown.ClearOptions();
+                blendFilesDropdown.AddOptions(new[] { "Select .blend" }.Concat(blendFiles.Select(Path.GetFileName)).ToList());
+                blendFilesDropdown.value = previous == null ? 0 : Math.Max(0, blendFiles.IndexOf(previous) + 1);
+                blendFilesDropdown.RefreshShownValue();
+            }
+            finally { refreshingBlendFiles = false; }
+            ScanBlendFile();
+        }
+
+        private string SelectedBlendFile()
+        {
+            int index = blendFilesDropdown == null ? -1 : blendFilesDropdown.value - 1;
+            return index >= 0 && index < blendFiles.Count ? blendFiles[index] : null;
+        }
+
+        private void ScanBlendFile()
+        {
+            if (refreshingBlendFiles || !blendObjectsDropdown) return;
+            string file = SelectedBlendFile();
+            blendObjects.Clear();
+            blendObjectsDropdown.ClearOptions();
+            blendObjectsDropdown.AddOptions(new List<string> { "Select Blender object" });
+            blendObjectsDropdown.value = 0;
+            blendObjectsDropdown.RefreshShownValue();
+            if (file == null) return;
+            tool.ReportError("Reading Blender objects...");
+            try
+            {
+                BlendMeshRegistry.ListObjects(file, (items, error) =>
+                {
+                    if (!this || !tool || !blendObjectsDropdown || SelectedBlendFile() != file) return;
+                    if (error != null)
+                    {
+                        blendObjectsDropdown.ClearOptions();
+                        blendObjectsDropdown.AddOptions(new List<string> { "Could not read .blend" });
+                        blendObjectsDropdown.RefreshShownValue();
+                        tool.ReportError("Could not read .blend: " + error);
+                        ExplorerCore.LogWarning("Could not read Blender objects from " + file + ": " + error);
+                        return;
+                    }
+                    blendObjects.Clear(); blendObjects.AddRange(items);
+                    blendObjectsDropdown.ClearOptions();
+                    string placeholder = items.Count == 0 ? "No mesh objects in .blend" : "Select Blender object";
+                    blendObjectsDropdown.AddOptions(new[] { placeholder }.Concat(blendObjects).ToList());
+                    blendObjectsDropdown.value = 0;
+                    blendObjectsDropdown.RefreshShownValue();
+                    tool.ReportError("Blender mesh objects: " + items.Count);
+                });
+            }
+            catch (Exception ex) { tool.ReportError("Could not read .blend: " + ex.Message); }
+        }
+
+        private void AddBlendObject()
+        {
+            string file = SelectedBlendFile();
+            int index = blendObjectsDropdown.value - 1;
+            if (file == null || index < 0 || index >= blendObjects.Count) { tool.ReportError("Select a .blend file and mesh object first."); return; }
+            string name = blendObjects[index];
+            tool.ReportError("Reading Blender mesh...");
+            try
+            {
+                BlendMeshRegistry.RequestMesh(file, name, (mesh, error) =>
+                {
+                    if (!this || !tool || !preview.PreviewRoot) return;
+                    if (error != null) { tool.ReportError("Could not load Blender mesh: " + error); return; }
+                    try
+                    {
+                        tool.AddBlenderPart(mesh, name);
+                        if (tool.Selected && tool.Selected.parent) expanded.Add(tool.Selected.parent);
+                        Rebuild(false);
+                    }
+                    catch (Exception ex) { tool.ReportError("Could not add Blender part: " + (ex.InnerException?.Message ?? ex.Message)); ExplorerCore.LogWarning(ex); }
+                });
+            }
+            catch (Exception ex) { tool.ReportError("Could not load Blender mesh: " + ex.Message); }
         }
 
         private void RefreshExports()

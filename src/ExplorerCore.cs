@@ -94,6 +94,9 @@ public static class ExplorerCore
     internal static void Update()
     {
         ExplorerKeybind.Update();
+#if MONO
+        BlendMeshRegistry.Update();
+#endif
     }
 
 

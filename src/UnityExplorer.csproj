@@ -60,6 +60,7 @@
 
   <ItemGroup>
     <EditorConfigFiles Remove=".editorconfig" />
+    <EmbeddedResource Include="Runtime\BlendReader.py" LogicalName="NuclearExplorer.BlendReader.py" />
   </ItemGroup>
 
   <!-- ~~~~~ CONFIGURATIONS ~~~~~ -->

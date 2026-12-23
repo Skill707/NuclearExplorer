@@ -111,6 +111,22 @@ namespace UnityExplorer.Runtime
             => previewTransforms.TryGetValue(prefab, out preview);
         internal IEnumerable<KeyValuePair<Transform, Transform>> MappedTransforms => prefabTransforms;
 
+        internal bool TryGetPrefabInspectorObject(object value, out object target)
+        {
+            target = null;
+            GameObject gameObject = value is GameObject obj ? obj : value is Component component && component ? component.gameObject : null;
+            if (!gameObject || !prefabTransforms.TryGetValue(gameObject.transform, out Transform prefab) || !prefab) return false;
+            if (value is GameObject) { target = prefab.gameObject; return true; }
+            if (!(value is Component viewComponent) || !viewComponent) return false;
+            Type type = viewComponent.GetType();
+            Component[] views = gameObject.GetComponents(type).Where(c => c && c.GetType() == type).ToArray();
+            Component[] prefabs = prefab.GetComponents(type).Where(c => c && c.GetType() == type).ToArray();
+            int index = Array.IndexOf(views, viewComponent);
+            if (index < 0 || index >= prefabs.Length) return false;
+            target = prefabs[index];
+            return target != null;
+        }
+
         internal bool TryGetInspectorPreviewTransform(object value, out Transform view)
         {
             view = null;
@@ -186,6 +202,7 @@ namespace UnityExplorer.Runtime
                 staging.SetActive(false);
                 view = instantiate.Invoke(null, new object[] { part, staging.transform, false }) as GameObject;
                 if (!view) throw new InvalidOperationException("Could not create the designer view of the imported part.");
+                view.name = source.name;
                 view.SetActive(false);
                 BuildMapping(view.transform, part.transform, added, reverse);
                 var joints = new List<Component>();

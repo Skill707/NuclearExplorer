@@ -243,6 +243,9 @@ namespace UnityExplorer.Helpers
             {
                 if (context.LocalObjects.TryGetValue(asset, out string localId))
                     return new XElement("local", new XAttribute("id", localId));
+                if (asset is Mesh blendMesh && BlendMeshRegistry.Describe(blendMesh, out string blendFile, out string blendObject))
+                    return new XElement("blendMesh", new XAttribute("type", type.AssemblyQualifiedName),
+                        new XAttribute("file", blendFile), new XAttribute("object", blendObject));
                 if (context.PrefabSerialization && asset is Material material &&
                     !context.Baseline.ContainsKey(material) &&
                     (material.name ?? string.Empty).EndsWith(" (Instance)", StringComparison.Ordinal))
@@ -346,6 +349,11 @@ namespace UnityExplorer.Helpers
             Type type = Type.GetType((string)node.Attribute("type"), false);
             if (type == null || (!expected.IsAssignableFrom(type) && Nullable.GetUnderlyingType(expected) != type))
                 throw new InvalidDataException("Invalid or unavailable type: " + (string)node.Attribute("type"));
+            if (kind == "blendMesh")
+            {
+                if (type != typeof(Mesh)) throw new InvalidDataException("Invalid Blender mesh type.");
+                return BlendMeshRegistry.Load((string)node.Attribute("file"), (string)node.Attribute("object"));
+            }
             if (kind == "material") return PrefabMaterialData.Read(node, type, context);
             if (kind == "asset")
             {
