@@ -181,7 +181,12 @@ namespace UnityExplorer.Runtime
 
         public void SetCell(DesignerHierarchyCell cell, int index)
         {
-            if (index < 0 || index >= rows.Count) return;
+            if (index < 0 || index >= rows.Count || !rows[index].Part)
+            {
+                cell.Index = -1;
+                cell.Disable();
+                return;
+            }
             Row row = rows[index];
             cell.Index = index;
             cell.Set(row.Part, row.Depth, row.HasChildren, filter.Length > 0 || expanded.Contains(row.Part),
@@ -269,7 +274,7 @@ namespace UnityExplorer.Runtime
     public sealed class DesignerHierarchyCell : ICell
     {
         internal DesignerHierarchy Owner;
-        internal int Index;
+        internal int Index = -1;
         private ButtonRef fold, name, inspect, focus, visibility;
         public float DefaultHeight => 27f;
         public GameObject UIRoot { get; set; }

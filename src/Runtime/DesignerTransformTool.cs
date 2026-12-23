@@ -387,7 +387,7 @@ namespace UnityExplorer.Runtime
             return center + orientation * (a * Mathf.Cos(angle) + b * Mathf.Sin(angle)) * size;
         }
 
-        private Quaternion AxisOrientation() => localSpace && selected ? selected.rotation : Quaternion.identity;
+        private Quaternion AxisOrientation() => localSpace && selected ? selected.rotation : preview.GlobalAxes;
 
         private Vector3 GizmoPosition()
         {
@@ -1221,8 +1221,8 @@ namespace UnityExplorer.Runtime
 
         private Vector3 DisplayValues(int row)
         {
-            if (row == 0) return localSpace ? preview.LocalPosition(selected) : selected.position;
-            if (row == 1) return (localSpace ? preview.LocalRotation(selected) : selected.rotation).eulerAngles;
+            if (row == 0) return localSpace ? preview.LocalPosition(selected) : preview.GlobalPosition(selected);
+            if (row == 1) return (localSpace ? preview.LocalRotation(selected) : preview.GlobalRotation(selected)).eulerAngles;
             return localSpace ? preview.LocalScale(selected) : selected.lossyScale;
         }
 
@@ -1262,13 +1262,13 @@ namespace UnityExplorer.Runtime
                 group.Capture();
                 if (row == 0)
                 {
-                    Vector3 world = localSpace ? preview.LocalPositionToWorld(selected, desired) : desired;
+                    Vector3 world = localSpace ? preview.LocalPositionToWorld(selected, desired) : preview.GlobalPositionToWorld(desired);
                     group.Translate(world - selected.position);
                 }
                 else if (row == 1)
                 {
                     Quaternion requested = Quaternion.Euler(desired);
-                    Quaternion world = localSpace ? preview.LocalRotationToWorld(selected, requested) : requested;
+                    Quaternion world = localSpace ? preview.LocalRotationToWorld(selected, requested) : preview.GlobalRotationToWorld(requested);
                     group.Rotate(world * Quaternion.Inverse(selected.rotation), GizmoPosition());
                 }
                 else

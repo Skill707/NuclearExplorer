@@ -67,6 +67,8 @@ namespace UnityExplorer.Runtime
         private Vector3 initialPrefabPosition;
         private Quaternion initialPrefabRotation;
         private Vector3 initialPrefabScale;
+        private Vector3 spawnFramePosition;
+        private Quaternion spawnFrameRotation;
 
         private struct TransformState
         {
@@ -275,6 +277,14 @@ namespace UnityExplorer.Runtime
             ? initialRootRotation * (Quaternion.Inverse(initialPrefabRotation) * value)
             : target.parent ? target.parent.rotation * value : value;
 
+        // Encyclopedia uses the spawn transform's position and orientation as a rigid
+        // frame; its scale is not applied when the game spawns an aircraft.
+        internal Quaternion GlobalAxes => spawnFrameRotation;
+        internal Vector3 GlobalPosition(Transform target) => Quaternion.Inverse(spawnFrameRotation) * (target.position - spawnFramePosition);
+        internal Quaternion GlobalRotation(Transform target) => Quaternion.Inverse(spawnFrameRotation) * target.rotation;
+        internal Vector3 GlobalPositionToWorld(Vector3 value) => spawnFramePosition + spawnFrameRotation * value;
+        internal Quaternion GlobalRotationToWorld(Quaternion value) => spawnFrameRotation * value;
+
         internal static DesignerAircraftPreview Create(Component browser, AircraftCatalog.Entry entry)
         {
             if (!browser || entry == null || entry.Prefabs == null)
@@ -285,8 +295,21 @@ namespace UnityExplorer.Runtime
                 ?? throw new MissingFieldException("EncyclopediaBrowser.spawnedUnitObject");
             GameObject displayed = field.GetValue(browser) as GameObject;
             if (!displayed) throw new InvalidOperationException("The Encyclopedia aircraft is unavailable.");
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            Transform spawn = browser.GetType().GetField("spawnTransform", flags)?.GetValue(browser) as Transform;
+            if (!spawn) throw new InvalidOperationException("The Encyclopedia aircraft spawn transform is unavailable.");
+            FieldInfo spawnOffsetField = entry.Definition.GetType().GetField("spawnOffset", flags)
+                ?? throw new MissingFieldException("UnitDefinition.spawnOffset");
+            FieldInfo restRotationField = entry.Definition.GetType().GetField("restRotation", flags)
+                ?? throw new MissingFieldException("AircraftDefinition.restRotation");
+            Vector3 spawnOffset = (Vector3)spawnOffsetField.GetValue(entry.Definition);
+            Vector3 restRotation = (Vector3)restRotationField.GetValue(entry.Definition);
+            Vector3 spawnPosition = spawn.position + Vector3.up * spawnOffset.y;
+            Quaternion spawnRotation = spawn.rotation * Quaternion.Euler(restRotation);
+            Vector3 prefabScale = prefab.transform.localScale;
 
-            var result = new DesignerAircraftPreview { PrefabRoot = prefab, browser = browser, displayedAircraft = displayed, entry = entry };
+            var result = new DesignerAircraftPreview { PrefabRoot = prefab, browser = browser, displayedAircraft = displayed, entry = entry,
+                spawnFramePosition = spawn.position, spawnFrameRotation = spawn.rotation };
             try
             {
                 result.holder = new GameObject("NuclearExplorer_DesignerStaging");
@@ -309,12 +332,15 @@ namespace UnityExplorer.Runtime
                 result.PreviewRoot.transform.SetParent(null, true);
                 UnityEngine.Object.Destroy(result.holder);
                 result.holder = null;
-                result.PreviewRoot.transform.position = displayed.transform.position;
-                result.PreviewRoot.transform.rotation = displayed.transform.rotation;
-                result.PreviewRoot.transform.localScale = displayed.transform.lossyScale;
+                result.PreviewRoot.transform.position = spawnPosition;
+                result.PreviewRoot.transform.rotation = spawnRotation;
+                result.PreviewRoot.transform.localScale = prefabScale;
                 result.RefreshHiddenParts();
                 result.PreviewRoot.SetActive(true);
                 result.RestorePreviewHierarchy();
+                result.PreviewRoot.transform.position = spawnPosition;
+                result.PreviewRoot.transform.rotation = spawnRotation;
+                result.PreviewRoot.transform.localScale = prefabScale;
                 result.CaptureTransforms();
                 result.savedPrefabSnapshot = AircraftPrefabSnapshot.Write(entry.Prefabs, entry.Parameters, entry.Definition);
                 return result;
