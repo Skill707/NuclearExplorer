@@ -55,6 +55,8 @@
     <Delete Files="@(PackageLeftover)" />
     <Move SourceFiles="$(PackageOut)$(AssemblyName).dll" DestinationFolder="$(PackageOut)$(PackageDir)" Condition="'$(PackageDir)' != ''" />
     <Move SourceFiles="$(PackageOut)$(UniverseLibDll)" DestinationFolder="$(PackageOut)$(PackageLibDir)" Condition="'$(PackageLibDir)' != ''" />
+    <Exec Condition="'$(Configuration)' == 'BIE5_Mono'" Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/../RotorShaft2/NuclearExplorer.Rotor.csproj&quot; -c Release --nologo" />
+    <Copy Condition="'$(Configuration)' == 'BIE5_Mono'" SourceFiles="$(MSBuildProjectDirectory)/../RotorShaft2/bin/Release/net472/NuclearExplorer.Rotor.dll" DestinationFolder="$(PackageOut)$(PackageDir)" />
     <ZipDirectory SourceDirectory="$(PackageOut)" DestinationFile="../Release/$(PackageName).zip" Overwrite="true" Condition="'$(CreateReleaseArchive)' != 'false'" />
   </Target>
 
