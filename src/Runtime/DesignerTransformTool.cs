@@ -117,6 +117,7 @@ namespace UnityExplorer.Runtime
         internal bool IsDragging => dragAxis >= 0;
         internal bool IsTyping => InputFieldFocused();
         internal Transform Selected => selected;
+        internal int SelectionRevision { get; private set; }
         internal Vector3 SelectedCenter => selected && selection != null ? selection.Center(selected) : preview.PreviewRoot.transform.position;
 
         internal void Initialize(DesignerAircraftPreview owner, GameObject overlay)
@@ -279,6 +280,7 @@ namespace UnityExplorer.Runtime
             if (result == DesignerMeshPicker.Result.Unavailable)
             { message = "Mesh data unavailable for selection."; return; }
             selected = result == DesignerMeshPicker.Result.Hit ? target : null;
+            SelectionRevision++;
             lastMeshPickValid = result == DesignerMeshPicker.Result.Hit;
             if (lastMeshPickValid)
             {
@@ -418,6 +420,7 @@ namespace UnityExplorer.Runtime
             pendingMeshPick = false;
             lastMeshPickValid = false;
             selected = view;
+            SelectionRevision++;
             RebuildSelection();
             message = null;
         }
@@ -1052,6 +1055,7 @@ namespace UnityExplorer.Runtime
             pendingMeshPick = false;
             lastMeshPickValid = false;
             selected = target.View;
+            SelectionRevision++;
             RebuildSelection();
             UIManager.ShowMenu = true;
             if (target.Joint != null)

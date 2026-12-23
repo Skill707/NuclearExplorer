@@ -36,6 +36,9 @@ namespace UnityExplorer.Runtime
         private int treeHash;
         private float nextRefresh;
         private bool ready;
+        private Transform lastSelected;
+        private int lastSelectionRevision;
+        private Coroutine pendingReveal;
 
         public int ItemCount => rows.Count;
 
@@ -224,12 +227,54 @@ namespace UnityExplorer.Runtime
 
         private void Update()
         {
-            if (!ready || panel == null || panel.Collapsed || preview == null || !preview.PreviewRoot || Time.unscaledTime < nextRefresh) return;
+            if (!ready || panel == null || panel.Collapsed || preview == null || !preview.PreviewRoot) return;
+            Transform currentSelection = tool ? tool.Selected : null;
+            int selectionRevision = tool ? tool.SelectionRevision : 0;
+            if (currentSelection != lastSelected || selectionRevision != lastSelectionRevision)
+            {
+                lastSelected = currentSelection;
+                lastSelectionRevision = selectionRevision;
+                if (pendingReveal != null) { StopCoroutine(pendingReveal); pendingReveal = null; }
+                if (currentSelection)
+                {
+                    for (Transform ancestor = currentSelection.parent; ancestor; ancestor = ancestor.parent)
+                    {
+                        expanded.Add(ancestor);
+                        if (ancestor == preview.PreviewRoot.transform) break;
+                    }
+                    Rebuild(false);
+                    pendingReveal = StartCoroutine(RevealSelection(currentSelection));
+                }
+                else scroll.Refresh(true);
+            }
+            if (Time.unscaledTime < nextRefresh) return;
             nextRefresh = Time.unscaledTime + 0.6f;
             Transform[] all = preview.PreviewRoot.GetComponentsInChildren<Transform>(true);
             int currentHash = CalculateHash(all);
             if (currentHash != treeHash) Rebuild(false, all);
             else scroll.Refresh(true);
+        }
+
+        private IEnumerator RevealSelection(Transform part)
+        {
+            yield return null;
+            pendingReveal = null;
+            if (!ready || !part || !tool || tool.Selected != part || panel == null || panel.Collapsed) yield break;
+            int index = rows.FindIndex(row => row.Part == part);
+            if (index < 0) yield break;
+            foreach (CellInfo info in scroll)
+            {
+                if (info.dataIndex != index) continue;
+                DesignerHierarchyCell cell = scroll.CellPool[info.cellIndex];
+                if (!cell.Enabled) break;
+                var cellCorners = new Vector3[4];
+                var viewCorners = new Vector3[4];
+                cell.Rect.GetWorldCorners(cellCorners);
+                scroll.Viewport.GetWorldCorners(viewCorners);
+                if (cellCorners[0].y >= viewCorners[0].y && cellCorners[1].y <= viewCorners[1].y) yield break;
+                break;
+            }
+            scroll.JumpToIndex(index, null);
         }
 
         private static int CalculateHash(Transform[] all)
@@ -259,6 +304,12 @@ namespace UnityExplorer.Runtime
                         included.Add(ancestor);
                         if (ancestor == preview.PreviewRoot.transform) break;
                     }
+                }
+                // Keep the current selection visible without discarding the search text.
+                for (Transform node = tool ? tool.Selected : null; node; node = node.parent)
+                {
+                    included.Add(node);
+                    if (node == preview.PreviewRoot.transform) break;
                 }
             }
             rows.Clear();
