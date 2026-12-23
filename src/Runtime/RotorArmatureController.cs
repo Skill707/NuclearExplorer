@@ -12,10 +12,13 @@ namespace UnityExplorer.Runtime
         public Vector3 pitchAxis = new Vector3(1f, 0f, 0f);
         public Vector3 rollAxis = new Vector3(0f, 0f, 1f);
         public Vector3 collectiveAxis = Vector3.zero;
+        // Blender bone-local Y displacement at collective = 1, in Blender units.
+        public float collectiveTravelDistance;
 
         private FieldInfo pitchField, rollField, collectiveField, cyclicTravelField, collectiveTravelField;
         private BlenderRigBone bone;
         private Quaternion neutralRotation, lastRotation = Quaternion.identity;
+        private Vector3 neutralPosition, lastOffset;
         private long sourceTicks;
         private bool initialized, failed;
 
@@ -33,6 +36,8 @@ namespace UnityExplorer.Runtime
             if (!armature.SourceBones().TryGetValue(controlBoneName, out bone) || !bone)
                 throw new InvalidOperationException("Armature bone not found: " + controlBoneName);
             neutralRotation = bone.inputRotation;
+            neutralPosition = bone.inputPosition;
+            lastOffset = Vector3.zero;
             lastRotation = Quaternion.identity;
             sourceTicks = armature.sourceTicks;
             initialized = true;
@@ -49,22 +54,28 @@ namespace UnityExplorer.Runtime
                     if (!armature.SourceBones().TryGetValue(controlBoneName, out bone) || !bone)
                         throw new InvalidOperationException("Armature bone not found: " + controlBoneName);
                     neutralRotation = bone.inputRotation;
+                    neutralPosition = bone.inputPosition;
+                    lastOffset = Vector3.zero;
                     lastRotation = Quaternion.identity;
                 }
                 if (sourceTicks != armature.sourceTicks)
                 {
                     neutralRotation = bone.inputRotation * Quaternion.Inverse(lastRotation);
+                    neutralPosition = bone.inputPosition - lastOffset;
                     sourceTicks = armature.sourceTicks;
                 }
                 float cyclicTravel = (float)cyclicTravelField.GetValue(rotorShaft);
                 float collectiveTravel = (float)collectiveTravelField.GetValue(rotorShaft);
+                float collective = (float)collectiveField.GetValue(rotorShaft);
                 Vector3 angles = pitchAxis * ((float)pitchField.GetValue(rotorShaft) * cyclicTravel)
                     + rollAxis * ((float)rollField.GetValue(rotorShaft) * cyclicTravel)
-                    + collectiveAxis * ((float)collectiveField.GetValue(rotorShaft) * collectiveTravel);
+                    + collectiveAxis * (collective * collectiveTravel);
                 // Blender XYZ Euler converted to Unity's left-handed coordinate system.
                 lastRotation = Quaternion.AngleAxis(-angles.z, Vector3.up)
                     * Quaternion.AngleAxis(-angles.y, Vector3.forward) * Quaternion.AngleAxis(-angles.x, Vector3.right);
-                armature.SetBoneInput(bone, bone.inputPosition, neutralRotation * lastRotation, bone.inputScale);
+                // Coordinate conversion maps Blender local Y to Unity local Z.
+                lastOffset = Vector3.forward * (collective * collectiveTravelDistance);
+                armature.SetBoneInput(bone, neutralPosition + lastOffset, neutralRotation * lastRotation, bone.inputScale);
             }
             catch (Exception ex)
             {
