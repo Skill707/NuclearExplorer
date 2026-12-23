@@ -328,7 +328,17 @@ namespace UnityExplorer.Runtime
                 if (!(record.Component is MonoBehaviour)) throw new InvalidDataException("Prefab component is not a script: " + record.Id);
                 AircraftDataSerializer.ReadPrefabMembers(fields, record.Component, context);
             }
-            foreach (PropertyInfo property in NativeProperties(record.Component))
+            IEnumerable<PropertyInfo> properties = NativeProperties(record.Component);
+            if (IsType(record.Component, "UnityEngine.MeshCollider"))
+            {
+                // Unity rejects a trigger while its mesh collider is still concave.
+                // Restore convex/mesh before enabling the saved trigger state.
+                PropertyInfo trigger = record.Component.GetType().GetProperty("isTrigger", BindingFlags.Instance | BindingFlags.Public);
+                if (trigger != null && trigger.CanWrite && FindProperty(record.Data, "isTrigger") != null)
+                    trigger.SetValue(record.Component, false, null);
+                properties = properties.OrderBy(p => p.Name == "convex" ? 0 : p.Name == "sharedMesh" ? 1 : p.Name == "isTrigger" ? 3 : 2);
+            }
+            foreach (PropertyInfo property in properties)
             {
                 XElement element = FindProperty(record.Data, property.Name);
                 if (element == null) continue;

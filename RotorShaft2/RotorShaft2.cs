@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using BepInEx;
 using HarmonyLib;
 using UnityEngine;
@@ -18,6 +19,8 @@ namespace NuclearExplorer.Rotor
             var harmony = new Harmony("com.nuclearexplorer.rotor");
             harmony.Patch(AccessTools.Method(typeof(SwashRotor), "SetPitch"), prefix: new HarmonyMethod(typeof(RotorPlugin), nameof(SetPitch)));
             harmony.Patch(AccessTools.Method(typeof(SwashRotor), "GetDistanceFromAxis"), prefix: new HarmonyMethod(typeof(RotorPlugin), nameof(Distance)));
+            harmony.Patch(AccessTools.Method(typeof(SwashRotor), "SampleForces"),
+                transpiler: new HarmonyMethod(typeof(RotorPlugin), nameof(UseRotorPlane)));
         }
         private static bool SetPitch(SwashRotor __instance)
         {
@@ -30,6 +33,35 @@ namespace NuclearExplorer.Rotor
             if (!RotorShaft2.TryGetOwner(__instance, out RotorShaft2 shaft)) return true;
             __result = shaft.BladeRadius(__instance);
             return false;
+        }
+        private static IEnumerable<CodeInstruction> UseRotorPlane(IEnumerable<CodeInstruction> instructions)
+        {
+            var right = AccessTools.PropertyGetter(typeof(Transform), "right");
+            var replacement = AccessTools.DeclaredMethod(typeof(RotorPlugin), nameof(HingeRightInRotorPlane));
+            var code = instructions.ToList();
+            int count = code.Count(item => (item.opcode == OpCodes.Call || item.opcode == OpCodes.Callvirt) && Equals(item.operand, right));
+            if (count != 2) throw new InvalidOperationException("Unexpected SwashRotor.SampleForces geometry; rotor-plane patch was not installed.");
+            foreach (CodeInstruction instruction in code)
+            {
+                if ((instruction.opcode != OpCodes.Call && instruction.opcode != OpCodes.Callvirt) || !Equals(instruction.operand, right))
+                {
+                    yield return instruction;
+                    continue;
+                }
+                var loadBlade = new CodeInstruction(OpCodes.Ldarg_0);
+                loadBlade.labels.AddRange(instruction.labels);
+                loadBlade.blocks.AddRange(instruction.blocks);
+                yield return loadBlade;
+                yield return new CodeInstruction(OpCodes.Call, replacement);
+            }
+        }
+        private static Vector3 HingeRightInRotorPlane(Transform hinge, SwashRotor blade)
+        {
+            if (!RotorShaft2.TryGetOwner(blade, out RotorShaft2 shaft)) return hinge.right;
+            Vector3 axis = shaft.transform.up;
+            Vector3 radial = Vector3.ProjectOnPlane(hinge.forward, axis);
+            if (radial.sqrMagnitude < 0.00000001f) throw new InvalidOperationException("Blade direction is parallel to the rotor axis.");
+            return Vector3.Cross(axis, radial).normalized;
         }
     }
 

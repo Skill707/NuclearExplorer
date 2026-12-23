@@ -56,8 +56,10 @@ namespace UnityExplorer.Runtime
             if (!patchInstalled || loading) return;
             try
             {
+                // Encyclopedia.i logs an error before the game's asynchronous preload completes.
+                if (GetLookup() == null) return;
                 object encyclopedia = encyclopediaType.GetProperty("i", BindingFlags.Public | BindingFlags.Static)?.GetValue(null, null);
-                if (encyclopedia != null && GetLookup() != null)
+                if (encyclopedia != null)
                     LoadFor(encyclopedia);
             }
             catch (Exception ex)
@@ -160,6 +162,7 @@ namespace UnityExplorer.Runtime
                 Field(entry.Definition, "unitName").SetValue(entry.Definition, name);
                 Field(entry.Definition, "jsonKey").SetValue(entry.Definition, key);
                 entry.Prefabs = AircraftPrefabCopies.Create(entry.Definition, entry.Parameters, entry.Id);
+                AssignPrefabHash(entry, encyclopedia);
                 // Write first: a serialization failure must not leave a half-registered aircraft.
                 WriteEntry(entry, original);
                 try { Register(entry, original, encyclopedia); }
@@ -279,6 +282,7 @@ namespace UnityExplorer.Runtime
             string key = GetKey(entry.Definition);
             if (string.IsNullOrEmpty(key) || key.Trim().Length == 0 || lookup.Contains(key))
                 throw new InvalidOperationException("Aircraft key is empty or already in use: " + key);
+            AssignPrefabHash(entry, encyclopedia);
             Type networkDefinition = FindType("INetworkDefinition");
             PropertyInfo lookupIndex = networkDefinition?.GetProperty("LookupIndex");
             if (lookupIndex == null) throw new MissingMemberException("INetworkDefinition.LookupIndex");
@@ -304,6 +308,43 @@ namespace UnityExplorer.Runtime
                 if (at >= 0) index.RemoveAt(at);
                 throw;
             }
+        }
+
+        private static void AssignPrefabHash(Entry entry, object encyclopedia)
+        {
+            Type identityType = FindType("Mirage.NetworkIdentity") ?? throw new TypeLoadException("Mirage.NetworkIdentity");
+            Type unitDefinitionType = FindType("UnitDefinition") ?? throw new TypeLoadException("UnitDefinition");
+            PropertyInfo prefabHash = identityType.GetProperty("PrefabHash", BindingFlags.Public | BindingFlags.Instance)
+                ?? throw new MissingMemberException("Mirage.NetworkIdentity.PrefabHash");
+            FieldInfo unitPrefab = unitDefinitionType.GetField("unitPrefab", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new MissingFieldException("UnitDefinition.unitPrefab");
+            GameObject prefab = entry.Prefabs?.Copy(AircraftPrefabCopies.AircraftField);
+            Component identity = prefab ? prefab.GetComponent(identityType) : null;
+            if (!identity) throw new InvalidOperationException("The aircraft prefab has no network identity.");
+
+            int hash = NetworkPrefabHash(entry.Id);
+            if (hash == 0) throw new InvalidOperationException("The aircraft network hash cannot be zero.");
+            foreach (string listName in new[] { "aircraft", "vehicles", "missiles", "buildings", "ships", "scenery", "otherUnits" })
+                foreach (object definition in GetList(encyclopedia, listName))
+                {
+                    if (definition == null || ReferenceEquals(definition, entry.Definition)) continue;
+                    GameObject otherPrefab = unitPrefab.GetValue(definition) as GameObject;
+                    Component other = otherPrefab ? otherPrefab.GetComponent(identityType) : null;
+                    if (other && other != identity && (int)prefabHash.GetValue(other, null) == hash)
+                        throw new InvalidOperationException("Aircraft network hash conflicts with another prefab: " + hash);
+                }
+            prefabHash.SetValue(identity, hash, null);
+        }
+
+        internal static int NetworkPrefabHash(string id)
+        {
+            if (string.IsNullOrEmpty(id)) throw new InvalidDataException("Aircraft ID is missing.");
+            uint value = 2166136261u;
+            unchecked
+            {
+                foreach (char c in "NuclearExplorer:" + id.ToLowerInvariant()) value = (value ^ c) * 16777619u;
+            }
+            return unchecked((int)value);
         }
 
         private static void WriteEntry(Entry entry, object source)

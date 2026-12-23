@@ -492,7 +492,14 @@ namespace UnityExplorer.Runtime
             if (entry.Current?.Bones == null) return;
             foreach (SkinnedMeshRenderer renderer in Resources.FindObjectsOfTypeAll(typeof(SkinnedMeshRenderer)).OfType<SkinnedMeshRenderer>())
                 if (renderer && renderer.sharedMesh == entry.Mesh)
-                    try { BindSkin(renderer, renderer.GetComponentInParent<BlenderRigLink>()); }
+                    try
+                    {
+                        BlenderRigLink rig = null;
+                        // Templates are inactive; GetComponentInParent skips inactive ancestors.
+                        for (Transform node = renderer.transform; node && !rig; node = node.parent)
+                            rig = node.GetComponent<BlenderRigLink>();
+                        BindSkin(renderer, rig);
+                    }
                     catch (Exception ex) { ExplorerCore.LogWarning("Could not bind Blender skin " + entry.Object + ": " + ex.Message); }
         }
 
