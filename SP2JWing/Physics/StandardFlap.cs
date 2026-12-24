@@ -25,7 +25,6 @@ public sealed class StandardFlap : IDisposable
     }
 
     private static readonly object FunctionLock = new object();
-    private static bool lookupTablesInitialized;
     private static ControlSurfaceRuntimeUpdateFunction.RuntimeUpdateDelegate updateDelegate;
     private static FunctionPointer<ControlSurfaceRuntimeUpdateFunction.RuntimeUpdateDelegate> updatePointer;
     private readonly List<IntPtr> allocations = new List<IntPtr>();
@@ -45,11 +44,7 @@ public sealed class StandardFlap : IDisposable
         lock (FunctionLock)
         {
             // The original lookup splines use SharedStatic and must be initialized before a job runs.
-            if (!lookupTablesInitialized)
-            {
-                StandardPhysicsFunctions.FlapPhysics.EnsureInit();
-                lookupTablesInitialized = true;
-            }
+            FlapPhysicsInitialization.EnsureInitialized();
             if (!updatePointer.IsCreated)
             {
                 updateDelegate = UpdateRuntime;
