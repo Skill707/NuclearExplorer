@@ -26,6 +26,7 @@ namespace UnityExplorer.Runtime
         private static DesignerCamera designerCamera;
         private static DesignerPanel panel;
         private static bool menuWasOpen;
+        private static bool fromSelection;
         internal static DesignerAircraftPreview Preview { get; private set; }
         internal static DesignerTransformTool Tool => active && tool ? tool : null;
 
@@ -44,11 +45,26 @@ namespace UnityExplorer.Runtime
             if (!browser || aircraft == null) throw new InvalidOperationException("Select an aircraft copy first.");
             var canvases = FindEncyclopediaCanvases(browser);
             if (canvases.Count == 0) throw new InvalidOperationException("Encyclopedia UI canvas was not found.");
+            Enter(browser, aircraft, canvases, false);
+        }
+
+        internal static void EnterSelection(Component menu, AircraftCatalog.Entry aircraft)
+        {
+            if (active) return;
+            if (!menu || aircraft == null) throw new InvalidOperationException("Select an aircraft copy first.");
+            var canvases = FindCanvases(menu, new[] { "aircraftName", "info", "flyButton", "aircraftInventoryMenu" });
+            if (canvases.Count == 0) throw new InvalidOperationException("Aircraft selection UI canvas was not found.");
+            Enter(menu, aircraft, canvases, true);
+        }
+
+        private static void Enter(Component browser, AircraftCatalog.Entry aircraft, List<Canvas> canvases, bool selection)
+        {
             menuWasOpen = UIManager.ShowMenu;
+            fromSelection = selection;
 
             try
             {
-                Preview = DesignerAircraftPreview.Create(browser, aircraft);
+                Preview = selection ? DesignerAircraftPreview.CreateSelection(browser, aircraft) : DesignerAircraftPreview.Create(browser, aircraft);
                 UIManager.ShowMenu = true;
                 panel = new DesignerPanel(UIManager.UiBase);
                 overlay = CreateOverlay();
@@ -96,6 +112,8 @@ namespace UnityExplorer.Runtime
         {
             Component browser = Preview?.Browser;
             AircraftCatalog.Entry aircraft = Preview?.Aircraft;
+            bool selection = fromSelection;
+            bool refresh = !selection || (Preview != null && Preview.SavedDuringSession);
             if (Preview != null)
             {
                 try { Preview.DiscardChanges(); }
@@ -107,16 +125,20 @@ namespace UnityExplorer.Runtime
                 }
             }
             Exit();
-            RuntimeHelper.StartCoroutine(RefreshEncyclopediaNextFrame(browser, aircraft));
+            if (refresh) RuntimeHelper.StartCoroutine(RefreshNextFrame(browser, aircraft, selection));
         }
 
-        private static IEnumerator RefreshEncyclopediaNextFrame(Component browser, AircraftCatalog.Entry aircraft)
+        private static IEnumerator RefreshNextFrame(Component browser, AircraftCatalog.Entry aircraft, bool selection)
         {
             // Snapshot restoration schedules removed objects and components for destruction.
             // Wait until Unity has destroyed them before the Encyclopedia clones the prefab.
             yield return null;
-            try { RefreshEncyclopedia(browser, aircraft); }
-            catch (Exception ex) { ExplorerCore.LogError("Could not refresh Encyclopedia aircraft: " + ex); }
+            try
+            {
+                if (selection) AircraftSelectionEditButton.RefreshPreview(browser, aircraft);
+                else RefreshEncyclopedia(browser, aircraft);
+            }
+            catch (Exception ex) { ExplorerCore.LogError("Could not refresh aircraft preview: " + ex); }
         }
 
         private static void RefreshEncyclopedia(Component browser, AircraftCatalog.Entry aircraft)
@@ -150,6 +172,11 @@ namespace UnityExplorer.Runtime
         {
             string[] fields = { "aircraftTab", "vehiclesTab", "shipsTab", "buildingsTab", "missilesTab",
                 "unitName", "unitDescription", "descriptionPanel", "length", "width", "height", "cost", "rcsPanel" };
+            return FindCanvases(browser, fields);
+        }
+
+        private static List<Canvas> FindCanvases(Component browser, string[] fields)
+        {
             var result = new List<Canvas>();
             const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
             foreach (string name in fields)

@@ -84,6 +84,8 @@ public static class ExplorerCore
 #if MONO
         try { EncyclopediaCopyButton.Initialize(); }
         catch (Exception ex) { LogWarning("Encyclopedia copy button initialization failed: " + ex); }
+        try { AircraftSelectionEditButton.Initialize(); }
+        catch (Exception ex) { LogWarning("Aircraft selection Edit button initialization failed: " + ex); }
 #endif
 
         Log($"{NAME} {VERSION} ({Universe.Context}) initialized.");

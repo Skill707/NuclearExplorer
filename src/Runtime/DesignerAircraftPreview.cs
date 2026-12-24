@@ -103,6 +103,7 @@ namespace UnityExplorer.Runtime
         internal GameObject PrefabRoot { get; private set; }
         internal GameObject PreviewRoot { get; private set; }
         internal bool HasUnsavedChanges { get; private set; }
+        internal bool SavedDuringSession { get; private set; }
         internal Component Browser => browser;
         internal AircraftCatalog.Entry Aircraft => entry;
 
@@ -363,6 +364,28 @@ namespace UnityExplorer.Runtime
             Vector3 restRotation = (Vector3)restRotationField.GetValue(entry.Definition);
             Vector3 spawnPosition = spawn.position + Vector3.up * spawnOffset.y;
             Quaternion spawnRotation = spawn.rotation * Quaternion.Euler(restRotation);
+            return Create(browser, entry, prefab, displayed, spawn, spawnPosition, spawnRotation);
+        }
+
+        internal static DesignerAircraftPreview CreateSelection(Component menu, AircraftCatalog.Entry entry)
+        {
+            if (!menu || entry == null || entry.Prefabs == null)
+                throw new InvalidOperationException("Select an aircraft copy first.");
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            GameObject prefab = entry.Prefabs.Copy(AircraftPrefabCopies.AircraftField);
+            Component aircraft = menu.GetType().GetField("previewAircraft", flags)?.GetValue(menu) as Component;
+            Component airbase = menu.GetType().GetField("airbase", flags)?.GetValue(menu) as Component;
+            Transform spawn = airbase ? airbase.GetType().GetField("aircraftSelectionTransform", flags)?.GetValue(airbase) as Transform : null;
+            if (!prefab || !aircraft || !spawn) throw new InvalidOperationException("The aircraft selection preview is unavailable.");
+            FieldInfo rotationField = entry.Definition.GetType().GetField("restRotation", flags)
+                ?? throw new MissingFieldException("AircraftDefinition.restRotation");
+            return Create(menu, entry, prefab, aircraft.gameObject, spawn, aircraft.transform.position,
+                spawn.rotation * Quaternion.Euler((Vector3)rotationField.GetValue(entry.Definition)));
+        }
+
+        private static DesignerAircraftPreview Create(Component browser, AircraftCatalog.Entry entry, GameObject prefab,
+            GameObject displayed, Transform spawn, Vector3 spawnPosition, Quaternion spawnRotation)
+        {
             Vector3 prefabScale = prefab.transform.localScale;
 
             var result = new DesignerAircraftPreview { PrefabRoot = prefab, browser = browser, displayedAircraft = displayed, entry = entry,
@@ -558,6 +581,7 @@ namespace UnityExplorer.Runtime
             SyncTransforms();
             XElement snapshot = AircraftPrefabSnapshot.Write(entry.Prefabs, entry.Parameters, entry.Definition);
             AircraftCatalog.Save(entry);
+            SavedDuringSession = true;
             savedPrefabSnapshot = snapshot;
             HasUnsavedChanges = false;
         }

@@ -55,11 +55,14 @@ namespace UnityExplorer.Runtime
             tool = transformTool;
             if (!patched)
             {
-                Type type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("CameraEncyclopediaState", false)).FirstOrDefault(t => t != null)
-                    ?? throw new TypeLoadException("CameraEncyclopediaState");
-                MethodInfo update = type.GetMethod("UpdateState", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                    ?? throw new MissingMethodException(type.FullName, "UpdateState");
-                ExplorerCore.Harmony.Patch(update, prefix: new HarmonyMethod(typeof(DesignerCamera), nameof(BeforeCameraUpdate)));
+                foreach (string name in new[] { "CameraEncyclopediaState", "CameraSelectionState" })
+                {
+                    Type type = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(name, false)).FirstOrDefault(t => t != null)
+                        ?? throw new TypeLoadException(name);
+                    MethodInfo update = type.GetMethod("UpdateState", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                        ?? throw new MissingMethodException(type.FullName, "UpdateState");
+                    ExplorerCore.Harmony.Patch(update, prefix: new HarmonyMethod(typeof(DesignerCamera), nameof(BeforeCameraUpdate)));
+                }
                 patched = true;
             }
             current = this;
