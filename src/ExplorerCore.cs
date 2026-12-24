@@ -20,14 +20,14 @@ namespace UnityExplorer;
 
 public static class ExplorerCore
 {
-    public const string NAME = "UnityExplorer";
+    public const string NAME = "Nuclear Explorer";
     public const string VERSION = "4.15.0";
     public const string AUTHOR = "Sinai, yukieiji, Jettcodey";
     public const string GUID = "com.sinai.unityexplorer";
 
     public static IExplorerLoader Loader { get; private set; }
     public static string ExplorerFolder => Path.Combine(Loader.ExplorerFolderDestination, Loader.ExplorerFolderName);
-    public const string DEFAULT_EXPLORER_FOLDER_NAME = "sinai-dev-UnityExplorer";
+    public const string DEFAULT_EXPLORER_FOLDER_NAME = "NuclearExplorer";
 
     public static HarmonyPatch Harmony { get; } = new HarmonyPatch(GUID);
 
@@ -37,13 +37,12 @@ public static class ExplorerCore
     public static void Init(IExplorerLoader loader)
     {
         if (Loader != null)
-            throw new Exception("UnityExplorer is already loaded.");
+            throw new Exception("Nuclear Explorer is already loaded.");
 
         Loader = loader;
 
         Log($"{NAME} {VERSION} initializing...");
 
-        CheckLegacyExplorerFolder();
         Directory.CreateDirectory(ExplorerFolder);
         ConfigManager.Init(Loader.ConfigHandler);
 
@@ -147,63 +146,4 @@ public static class ExplorerCore
 
     #endregion
 
-
-    #region LEGACY FOLDER MIGRATION
-
-    // Can be removed eventually. For migration from <4.7.0
-    static void CheckLegacyExplorerFolder()
-    {
-        string legacyPath = Path.Combine(Loader.ExplorerFolderDestination, "UnityExplorer");
-        if (Directory.Exists(legacyPath))
-        {
-            LogWarning($"Attempting to migrate old 'UnityExplorer/' folder to 'sinai-dev-UnityExplorer/'...");
-
-            // If new folder doesn't exist yet, let's just use Move().
-            if (!Directory.Exists(ExplorerFolder))
-            {
-                try
-                {
-                    Directory.Move(legacyPath, ExplorerFolder);
-                    Log("Migrated successfully.");
-                }
-                catch (Exception ex)
-                {
-                    LogWarning($"Exception migrating folder: {ex}");
-                }
-            }
-            else // We have to merge
-            {
-                try
-                {
-                    CopyAll(new(legacyPath), new(ExplorerFolder));
-                    Directory.Delete(legacyPath, true);
-                    Log("Migrated successfully.");
-                }
-                catch (Exception ex)
-                {
-                    LogWarning($"Exception migrating folder: {ex}");
-                }
-            }
-        }
-    }
-
-    public static void CopyAll(DirectoryInfo source, DirectoryInfo target)
-    {
-        Directory.CreateDirectory(target.FullName);
-
-        // Copy each file into it's new directory.
-        foreach (FileInfo fi in source.GetFiles())
-        {
-            fi.MoveTo(Path.Combine(target.ToString(), fi.Name));
-        }
-
-        // Copy each subdirectory using recursion.
-        foreach (DirectoryInfo diSourceSubDir in source.GetDirectories())
-        {
-            DirectoryInfo nextTargetSubDir = target.CreateSubdirectory(diSourceSubDir.Name);
-            CopyAll(diSourceSubDir, nextTargetSubDir);
-        }
-    }
-
-    #endregion
 }

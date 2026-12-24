@@ -5,8 +5,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $processName = 'NuclearOption'
-$sourceDir = Join-Path $PSScriptRoot 'Release\UnityExplorer.BepInEx5.Mono\plugins\sinai-dev-UnityExplorer'
-$pluginDir = Join-Path $GameRoot 'BepInEx\plugins\sinai-dev-UnityExplorer'
+$sourceDir = Join-Path $PSScriptRoot 'Release\NuclearExplorer.BepInEx5.Mono\plugins\NuclearExplorer'
+$pluginDir = Join-Path $GameRoot 'BepInEx\plugins\NuclearExplorer'
 $dllNames = @('UnityExplorer.BIE5.Mono.dll', 'UniverseLib.Mono.dll', 'NuclearExplorer.Rotor.dll', 'SP2JWing.Physics.dll', 'MathNet.Numerics.dll')
 
 foreach ($dllName in $dllNames) {
@@ -16,13 +16,13 @@ foreach ($dllName in $dllNames) {
     }
 }
 
-if (-not (Test-Path -LiteralPath $pluginDir -PathType Container)) {
-    New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
-}
-
 Write-Host "Waiting for $processName.exe to close..."
 while (Get-Process -Name $processName -ErrorAction SilentlyContinue) {
     Start-Sleep -Seconds 2
+}
+
+if (-not (Test-Path -LiteralPath $pluginDir -PathType Container)) {
+    New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
 }
 
 $backupRoot = Join-Path $PSScriptRoot 'deploy-backups'

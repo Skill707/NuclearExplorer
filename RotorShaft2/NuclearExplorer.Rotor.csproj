@@ -6,7 +6,7 @@
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <GameRoot Condition="'$(GameRoot)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option</GameRoot>
     <GameManaged>$(GameRoot)\NuclearOption_Data\Managed</GameManaged>
-    <ExplorerPlugin>$(MSBuildThisFileDirectory)..\Release\UnityExplorer.BepInEx5.Mono\plugins\sinai-dev-UnityExplorer</ExplorerPlugin>
+    <ExplorerPlugin>$(MSBuildThisFileDirectory)..\Release\NuclearExplorer.BepInEx5.Mono\plugins\NuclearExplorer</ExplorerPlugin>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Assembly-CSharp"><HintPath>$(GameManaged)\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>

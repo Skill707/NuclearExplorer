@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <PlatformTarget>AnyCPU</PlatformTarget>
@@ -55,6 +55,11 @@
     <Delete Files="@(PackageLeftover)" />
     <Move SourceFiles="$(PackageOut)$(AssemblyName).dll" DestinationFolder="$(PackageOut)$(PackageDir)" Condition="'$(PackageDir)' != ''" />
     <Move SourceFiles="$(PackageOut)$(UniverseLibDll)" DestinationFolder="$(PackageOut)$(PackageLibDir)" Condition="'$(PackageLibDir)' != ''" />
+    <PropertyGroup Condition="'$(Configuration)' == 'BIE5_Mono'">
+      <SP2GameManagedPath Condition="'$(SP2GameManagedPath)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\SimplePlanes 2\SimplePlanes 2_Data\Managed</SP2GameManagedPath>
+    </PropertyGroup>
+    <Exec Condition="'$(Configuration)' == 'BIE5_Mono'" Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/../SP2JWing/SP2JWing.Physics.csproj&quot; -c Release --nologo -p:GameManagedPath=&quot;$(SP2GameManagedPath)&quot;" />
+    <Copy Condition="'$(Configuration)' == 'BIE5_Mono'" SourceFiles="$(MSBuildProjectDirectory)/../SP2JWing/bin/Release/netstandard2.1/SP2JWing.Physics.dll;$(SP2GameManagedPath)/MathNet.Numerics.dll" DestinationFolder="$(PackageOut)$(PackageDir)" />
     <Exec Condition="'$(Configuration)' == 'BIE5_Mono'" Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/../RotorShaft2/NuclearExplorer.Rotor.csproj&quot; -c Release --nologo" />
     <Copy Condition="'$(Configuration)' == 'BIE5_Mono'" SourceFiles="$(MSBuildProjectDirectory)/../RotorShaft2/bin/Release/net472/NuclearExplorer.Rotor.dll" DestinationFolder="$(PackageOut)$(PackageDir)" />
     <ZipDirectory SourceDirectory="$(PackageOut)" DestinationFile="../Release/$(PackageName).zip" Overwrite="true" Condition="'$(CreateReleaseArchive)' != 'false'" />
@@ -114,8 +119,8 @@
     <UniverseLibConfig>Release_IL2CPP_Interop_BIE</UniverseLibConfig>
     <UniverseLibDll>UniverseLib.BIE.IL2CPP.Interop.dll</UniverseLibDll>
     <RepackFiles>mcs.dll;Tomlet.dll</RepackFiles>
-    <PackageDir>plugins/sinai-dev-UnityExplorer</PackageDir>
-    <PackageLibDir>plugins/sinai-dev-UnityExplorer</PackageLibDir>
+    <PackageDir>plugins/NuclearExplorer</PackageDir>
+    <PackageLibDir>plugins/NuclearExplorer</PackageLibDir>
   </PropertyGroup>
   <!-- BepInEx 6 Mono -->
   <PropertyGroup Condition="'$(Configuration)'=='BIE6_Mono'">
@@ -126,8 +131,8 @@
     <UniverseLibConfig>Release_Mono</UniverseLibConfig>
     <UniverseLibDll>UniverseLib.Mono.dll</UniverseLibDll>
     <RepackFiles>mcs.dll;Tomlet.dll</RepackFiles>
-    <PackageDir>plugins/sinai-dev-UnityExplorer</PackageDir>
-    <PackageLibDir>plugins/sinai-dev-UnityExplorer</PackageLibDir>
+    <PackageDir>plugins/NuclearExplorer</PackageDir>
+    <PackageLibDir>plugins/NuclearExplorer</PackageLibDir>
   </PropertyGroup>
   <!-- BepInEx 6 Unity Mono -->
   <PropertyGroup Condition="'$(Configuration)'=='BIE6_Unity_Mono'">
@@ -138,20 +143,20 @@
     <UniverseLibConfig>Release_Mono</UniverseLibConfig>
     <UniverseLibDll>UniverseLib.Mono.dll</UniverseLibDll>
     <RepackFiles>mcs.dll;Tomlet.dll</RepackFiles>
-    <PackageDir>plugins/sinai-dev-UnityExplorer</PackageDir>
-    <PackageLibDir>plugins/sinai-dev-UnityExplorer</PackageLibDir>
+    <PackageDir>plugins/NuclearExplorer</PackageDir>
+    <PackageLibDir>plugins/NuclearExplorer</PackageLibDir>
   </PropertyGroup>
   <!-- BepInEx 5 Mono -->
   <PropertyGroup Condition="'$(Configuration)'=='BIE5_Mono'">
     <TargetFramework>net35</TargetFramework>
-    <OutputPath>..\Release\UnityExplorer.BepInEx5.Mono\</OutputPath>
+    <OutputPath>..\Release\NuclearExplorer.BepInEx5.Mono\</OutputPath>
     <DefineConstants>MONO,BIE,BIE5</DefineConstants>
     <AssemblyName>UnityExplorer.BIE5.Mono</AssemblyName>
     <UniverseLibConfig>Release_Mono</UniverseLibConfig>
     <UniverseLibDll>UniverseLib.Mono.dll</UniverseLibDll>
     <RepackFiles>mcs.dll;Tomlet.dll</RepackFiles>
-    <PackageDir>plugins/sinai-dev-UnityExplorer</PackageDir>
-    <PackageLibDir>plugins/sinai-dev-UnityExplorer</PackageLibDir>
+    <PackageDir>plugins/NuclearExplorer</PackageDir>
+    <PackageLibDir>plugins/NuclearExplorer</PackageLibDir>
   </PropertyGroup>
   <!-- Standalone Mono -->
   <PropertyGroup Condition="'$(Configuration)'=='STANDALONE_Mono'">
