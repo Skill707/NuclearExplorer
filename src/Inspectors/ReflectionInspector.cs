@@ -46,6 +46,7 @@ namespace UnityExplorer.Inspectors
         // Updating
 
         bool refreshWanted;
+        bool updateOnActivate;
         string lastNameFilter;
         BindingFlags lastFlagsFilter;
         MemberFilter lastMemberFilter = MemberFilter.All;
@@ -197,6 +198,12 @@ namespace UnityExplorer.Inspectors
 
         // Updating
 
+        public override void OnSetActive()
+        {
+            base.OnSetActive();
+            updateOnActivate = true;
+        }
+
         public override void Update()
         {
             if (!this.IsActive)
@@ -221,6 +228,14 @@ namespace UnityExplorer.Inspectors
                 refreshWanted = false;
             }
 
+            // A reopened tab can have stale values even when Auto Update is disabled.
+            bool updatedOnActivate = updateOnActivate;
+            if (updateOnActivate)
+            {
+                updateOnActivate = false;
+                UpdateDisplayedMembers();
+            }
+
             // once-per-second updates
             if (timeOfLastAutoUpdate.OccuredEarlierThan(1))
             {
@@ -229,7 +244,7 @@ namespace UnityExplorer.Inspectors
                 if (this.UnityWidget != null)
                     UnityWidget.Update();
 
-                if (AutoUpdateWanted)
+                if (AutoUpdateWanted && !updatedOnActivate)
                     UpdateDisplayedMembers();
             }
         }

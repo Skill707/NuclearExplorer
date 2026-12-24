@@ -1,4 +1,5 @@
 using System.Collections;
+using UnityExplorer.Inspectors;
 using UnityExplorer.UI;
 using UnityExplorer.UI.Panels;
 using UniverseLib.UI;
@@ -34,6 +35,9 @@ namespace UnityExplorer.Runtime
         private bool refreshingBlendFiles;
         private DesignerHierarchyPanel panel;
         private GameObject body;
+        private RectTransform singletonButtons;
+        private ScrollRect singletonScroll;
+        private readonly List<Component> singletons = new();
         private string filter = "";
         private int treeHash;
         private float nextRefresh;
@@ -87,7 +91,9 @@ namespace UnityExplorer.Runtime
             RefreshBlendFiles();
 
             scroll = UIFactory.CreateScrollPool<DesignerHierarchyCell>(body, "Parts", out GameObject scrollRoot, out _, new Color(0.09f, 0.09f, 0.09f));
-            SetRect((RectTransform)scrollRoot.transform, Vector2.zero, Vector2.one, new Vector2(4f, 4f), new Vector2(-4f, -135f));
+            SetRect((RectTransform)scrollRoot.transform, Vector2.zero, Vector2.one, new Vector2(4f, 40f), new Vector2(-4f, -135f));
+            CreateSingletonButtons();
+            RefreshSingletonButtons();
             Rebuild(false);
             scroll.Initialize(this);
             StartCoroutine(ReadyAfterLayout());
@@ -278,10 +284,92 @@ namespace UnityExplorer.Runtime
             }
             if (Time.unscaledTime < nextRefresh) return;
             nextRefresh = Time.unscaledTime + 0.6f;
+            RefreshSingletonButtons();
             Transform[] all = preview.PreviewRoot.GetComponentsInChildren<Transform>(true);
             int currentHash = CalculateHash(all);
             if (currentHash != treeHash) Rebuild(false, all);
             else scroll.Refresh(true);
+        }
+
+        private void CreateSingletonButtons()
+        {
+            GameObject bar = UIFactory.CreateUIObject("UniqueComponents", body);
+            SetRect((RectTransform)bar.transform, Vector2.zero, new Vector2(1f, 0f), new Vector2(4f, 4f), new Vector2(-4f, 36f));
+            ButtonRef left = UIFactory.CreateButton(bar, "PreviousComponents", "‹");
+            SetRect((RectTransform)left.Component.transform, Vector2.zero, new Vector2(0f, 1f), Vector2.zero, new Vector2(22f, 0f));
+            ButtonRef right = UIFactory.CreateButton(bar, "NextComponents", "›");
+            SetRect((RectTransform)right.Component.transform, new Vector2(1f, 0f), Vector2.one, new Vector2(-22f, 0f), Vector2.zero);
+
+            GameObject viewport = UIFactory.CreateUIObject("Viewport", bar);
+            SetRect((RectTransform)viewport.transform, Vector2.zero, Vector2.one, new Vector2(24f, 0f), new Vector2(-24f, 0f));
+            viewport.AddComponent<Image>().color = new Color(0.09f, 0.09f, 0.09f, 1f);
+            viewport.AddComponent<RectMask2D>();
+            singletonScroll = viewport.AddComponent<ScrollRect>();
+            singletonScroll.horizontal = true;
+            singletonScroll.vertical = false;
+            singletonScroll.movementType = ScrollRect.MovementType.Clamped;
+            singletonScroll.scrollSensitivity = 28f;
+            singletonScroll.viewport = (RectTransform)viewport.transform;
+            GameObject content = UIFactory.CreateUIObject("Content", viewport);
+            singletonButtons = (RectTransform)content.transform;
+            singletonButtons.anchorMin = new Vector2(0f, 0f);
+            singletonButtons.anchorMax = new Vector2(0f, 1f);
+            singletonButtons.pivot = new Vector2(0f, 0.5f);
+            singletonButtons.offsetMin = singletonButtons.offsetMax = Vector2.zero;
+            var layout = content.AddComponent<HorizontalLayoutGroup>();
+            layout.spacing = 3f;
+            layout.childControlWidth = true;
+            layout.childControlHeight = true;
+            layout.childForceExpandWidth = false;
+            layout.childForceExpandHeight = true;
+            var fitter = content.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+            singletonScroll.content = singletonButtons;
+            left.OnClick += () => MoveSingletonButtons(-160f);
+            right.OnClick += () => MoveSingletonButtons(160f);
+        }
+
+        private void MoveSingletonButtons(float amount)
+        {
+            if (!singletonScroll || !singletonButtons) return;
+            float overflow = Mathf.Max(0f, singletonButtons.rect.width - singletonScroll.viewport.rect.width);
+            if (overflow > 0f) singletonScroll.horizontalNormalizedPosition = Mathf.Clamp01(singletonScroll.horizontalNormalizedPosition + amount / overflow);
+        }
+
+        private void RefreshSingletonButtons()
+        {
+            if (!singletonButtons || preview == null || !preview.PrefabRoot) return;
+            List<Component> found = preview.PrefabRoot.GetComponentsInChildren<Component>(true)
+                .Where(component => component && preview.ContainsPrefabObject(component) && !preview.IsRemovedComponent(component))
+                .GroupBy(component => component.GetType())
+                .Where(group => group.Count() == 1)
+                .Select(group => group.First())
+                .OrderBy(component => component.GetType().Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(component => component.GetType().FullName, StringComparer.Ordinal)
+                .ToList();
+            if (found.Count == singletons.Count && found.SequenceEqual(singletons)) return;
+            singletons.Clear();
+            singletons.AddRange(found);
+            for (int i = singletonButtons.childCount - 1; i >= 0; i--)
+            {
+                Transform child = singletonButtons.GetChild(i);
+                child.SetParent(null, false);
+                UnityEngine.Object.Destroy(child.gameObject);
+            }
+            var duplicateNames = new HashSet<string>(found.GroupBy(component => component.GetType().Name).Where(group => group.Count() > 1)
+                .Select(group => group.Key));
+            foreach (Component component in found)
+            {
+                Type type = component.GetType();
+                string label = duplicateNames.Contains(type.Name) ? type.FullName : type.Name;
+                ButtonRef button = UIFactory.CreateButton(singletonButtons.gameObject, "Inspect_" + type.FullName, label);
+                button.ButtonText.fontSize = 12;
+                button.ButtonText.raycastTarget = false;
+                UIFactory.SetLayoutElement(button.Component.gameObject, minWidth: Mathf.Clamp(label.Length * 7 + 18, 64, 240), flexibleWidth: 0);
+                button.OnClick += () => { if (component && preview.ContainsPrefabObject(component) && !preview.IsRemovedComponent(component)) InspectorManager.Inspect(component); };
+            }
+            LayoutRebuilder.ForceRebuildLayoutImmediate(singletonButtons);
+            singletonScroll.horizontalNormalizedPosition = 0f;
         }
 
         private IEnumerator RevealSelection(Transform part)

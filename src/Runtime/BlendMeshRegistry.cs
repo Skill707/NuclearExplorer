@@ -622,29 +622,7 @@ namespace UnityExplorer.Runtime
 
         internal static string BlenderExecutable()
         {
-            string blenderRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Blender Foundation");
-            string executable = Directory.Exists(blenderRoot) ? Directory.GetDirectories(blenderRoot, "Blender *").OrderByDescending(x => x, StringComparer.OrdinalIgnoreCase)
-                .Select(x => Path.Combine(x, "blender.exe")).FirstOrDefault(File.Exists) : null;
-            if (executable != null) return executable;
-
-            // Steam normally places Blender beside Nuclear Option in the same library.
-            DirectoryInfo gameDirectory = Directory.GetParent(Application.dataPath);
-            string steamCommon = gameDirectory?.Parent?.FullName;
-            if (!string.IsNullOrEmpty(steamCommon))
-            {
-                executable = Path.Combine(Path.Combine(steamCommon, "Blender"), "blender.exe");
-                if (File.Exists(executable)) return executable;
-            }
-
-            // Also check Steam's default library when the game is installed elsewhere.
-            string programFilesX86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
-            if (!string.IsNullOrEmpty(programFilesX86))
-            {
-                executable = Path.Combine(Path.Combine(Path.Combine(Path.Combine(Path.Combine(programFilesX86,
-                    "Steam"), "steamapps"), "common"), "Blender"), "blender.exe");
-                if (File.Exists(executable)) return executable;
-            }
-            throw new FileNotFoundException("Blender was not found in Blender Foundation or the Steam library.");
+            return BlenderLocator.FindExecutable();
         }
 
         internal static string ExtractScript(string resource, string prefix)

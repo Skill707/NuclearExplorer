@@ -25,6 +25,7 @@ namespace UnityExplorer.Config
         public static ConfigElement<KeyCode> Force_Unlock_Toggle;
         public static ConfigElement<string> Default_Output_Path;
         public static ConfigElement<string> DnSpy_Path;
+        public static ConfigElement<string> Blender_Path;
         public static ConfigElement<bool> Log_Unity_Debug;
         public static ConfigElement<bool> Log_To_Disk;
         public static ConfigElement<UIManager.VerticalAnchor> Main_Navbar_Anchor;
@@ -141,6 +142,10 @@ namespace UnityExplorer.Config
             DnSpy_Path = new("dnSpy Path",
                 "The full path to dnSpy.exe (64-bit).",
                 @"C:/Program Files/dnspy/dnSpy.exe");
+
+            Blender_Path = new("Blender Path",
+                "Full path to blender.exe or its installation directory. Leave empty to detect Blender automatically.",
+                string.Empty);
 
             Main_Navbar_Anchor = new("Main Navbar Anchor",
                 "The vertical anchor of the main UnityExplorer Navbar, in case you want to move it.",
