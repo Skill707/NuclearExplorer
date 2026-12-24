@@ -36,7 +36,8 @@ namespace UnityExplorer.Runtime
         private DesignerHierarchyPanel panel;
         private GameObject body;
         private RectTransform singletonButtons;
-        private ScrollRect singletonScroll;
+        private RectTransform treeRect;
+        private float singletonLayoutWidth = -1f;
         private readonly List<Component> singletons = new();
         private string filter = "";
         private int treeHash;
@@ -91,7 +92,8 @@ namespace UnityExplorer.Runtime
             RefreshBlendFiles();
 
             scroll = UIFactory.CreateScrollPool<DesignerHierarchyCell>(body, "Parts", out GameObject scrollRoot, out _, new Color(0.09f, 0.09f, 0.09f));
-            SetRect((RectTransform)scrollRoot.transform, Vector2.zero, Vector2.one, new Vector2(4f, 40f), new Vector2(-4f, -135f));
+            treeRect = (RectTransform)scrollRoot.transform;
+            SetRect(treeRect, Vector2.zero, Vector2.one, new Vector2(4f, 4f), new Vector2(-4f, -135f));
             CreateSingletonButtons();
             RefreshSingletonButtons();
             Rebuild(false);
@@ -285,6 +287,7 @@ namespace UnityExplorer.Runtime
             if (Time.unscaledTime < nextRefresh) return;
             nextRefresh = Time.unscaledTime + 0.6f;
             RefreshSingletonButtons();
+            ReflowSingletonButtons();
             Transform[] all = preview.PreviewRoot.GetComponentsInChildren<Transform>(true);
             int currentHash = CalculateHash(all);
             if (currentHash != treeHash) Rebuild(false, all);
@@ -294,46 +297,34 @@ namespace UnityExplorer.Runtime
         private void CreateSingletonButtons()
         {
             GameObject bar = UIFactory.CreateUIObject("UniqueComponents", body);
-            SetRect((RectTransform)bar.transform, Vector2.zero, new Vector2(1f, 0f), new Vector2(4f, 4f), new Vector2(-4f, 36f));
-            ButtonRef left = UIFactory.CreateButton(bar, "PreviousComponents", "‹");
-            SetRect((RectTransform)left.Component.transform, Vector2.zero, new Vector2(0f, 1f), Vector2.zero, new Vector2(22f, 0f));
-            ButtonRef right = UIFactory.CreateButton(bar, "NextComponents", "›");
-            SetRect((RectTransform)right.Component.transform, new Vector2(1f, 0f), Vector2.one, new Vector2(-22f, 0f), Vector2.zero);
-
-            GameObject viewport = UIFactory.CreateUIObject("Viewport", bar);
-            SetRect((RectTransform)viewport.transform, Vector2.zero, Vector2.one, new Vector2(24f, 0f), new Vector2(-24f, 0f));
-            viewport.AddComponent<Image>().color = new Color(0.09f, 0.09f, 0.09f, 1f);
-            viewport.AddComponent<RectMask2D>();
-            singletonScroll = viewport.AddComponent<ScrollRect>();
-            singletonScroll.horizontal = true;
-            singletonScroll.vertical = false;
-            singletonScroll.movementType = ScrollRect.MovementType.Clamped;
-            singletonScroll.scrollSensitivity = 28f;
-            singletonScroll.viewport = (RectTransform)viewport.transform;
-            GameObject content = UIFactory.CreateUIObject("Content", viewport);
-            singletonButtons = (RectTransform)content.transform;
-            singletonButtons.anchorMin = new Vector2(0f, 0f);
-            singletonButtons.anchorMax = new Vector2(0f, 1f);
-            singletonButtons.pivot = new Vector2(0f, 0.5f);
-            singletonButtons.offsetMin = singletonButtons.offsetMax = Vector2.zero;
-            var layout = content.AddComponent<HorizontalLayoutGroup>();
-            layout.spacing = 3f;
-            layout.childControlWidth = true;
-            layout.childControlHeight = true;
-            layout.childForceExpandWidth = false;
-            layout.childForceExpandHeight = true;
-            var fitter = content.AddComponent<ContentSizeFitter>();
-            fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
-            singletonScroll.content = singletonButtons;
-            left.OnClick += () => MoveSingletonButtons(-160f);
-            right.OnClick += () => MoveSingletonButtons(160f);
+            singletonButtons = (RectTransform)bar.transform;
+            SetRect(singletonButtons, Vector2.zero, new Vector2(1f, 0f), new Vector2(4f, 4f), new Vector2(-4f, 4f));
         }
 
-        private void MoveSingletonButtons(float amount)
+        private void ReflowSingletonButtons()
         {
-            if (!singletonScroll || !singletonButtons) return;
-            float overflow = Mathf.Max(0f, singletonButtons.rect.width - singletonScroll.viewport.rect.width);
-            if (overflow > 0f) singletonScroll.horizontalNormalizedPosition = Mathf.Clamp01(singletonScroll.horizontalNormalizedPosition + amount / overflow);
+            if (!singletonButtons || !treeRect || panel == null || panel.Collapsed) return;
+            float width = singletonButtons.rect.width;
+            if (width < 1f || Mathf.Abs(width - singletonLayoutWidth) < 0.5f) return;
+            singletonLayoutWidth = width;
+            const float height = 20f, spacing = 2f;
+            float x = 0f;
+            int row = 0;
+            for (int i = 0; i < singletonButtons.childCount; i++)
+            {
+                var rect = singletonButtons.GetChild(i) as RectTransform;
+                if (!rect) continue;
+                float buttonWidth = Mathf.Min(rect.sizeDelta.x, width);
+                if (x > 0f && x + buttonWidth > width) { row++; x = 0f; }
+                rect.anchoredPosition = new Vector2(x, -row * (height + spacing));
+                x += buttonWidth + spacing;
+            }
+            float footerHeight = singletonButtons.childCount == 0 ? 0f : (row + 1) * height + row * spacing;
+            singletonButtons.offsetMax = new Vector2(-4f, 4f + footerHeight);
+            treeRect.offsetMin = new Vector2(4f, footerHeight == 0f ? 4f : footerHeight + 8f);
+            panel.ComponentsHeight = footerHeight;
+            if (panel.Rect.rect.height < panel.MinHeight)
+                panel.Rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, panel.MinHeight);
         }
 
         private void RefreshSingletonButtons()
@@ -363,13 +354,19 @@ namespace UnityExplorer.Runtime
                 Type type = component.GetType();
                 string label = duplicateNames.Contains(type.Name) ? type.FullName : type.Name;
                 ButtonRef button = UIFactory.CreateButton(singletonButtons.gameObject, "Inspect_" + type.FullName, label);
-                button.ButtonText.fontSize = 12;
+                button.ButtonText.fontSize = 10;
+                button.ButtonText.resizeTextForBestFit = true;
+                button.ButtonText.resizeTextMinSize = 7;
+                button.ButtonText.resizeTextMaxSize = 10;
                 button.ButtonText.raycastTarget = false;
-                UIFactory.SetLayoutElement(button.Component.gameObject, minWidth: Mathf.Clamp(label.Length * 7 + 18, 64, 240), flexibleWidth: 0);
+                var rect = (RectTransform)button.Component.transform;
+                rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
+                rect.pivot = new Vector2(0f, 1f);
+                rect.sizeDelta = new Vector2(Mathf.Clamp(label.Length * 6 + 8, 38, 138), 20f);
                 button.OnClick += () => { if (component && preview.ContainsPrefabObject(component) && !preview.IsRemovedComponent(component)) InspectorManager.Inspect(component); };
             }
-            LayoutRebuilder.ForceRebuildLayoutImmediate(singletonButtons);
-            singletonScroll.horizontalNormalizedPosition = 0f;
+            singletonLayoutWidth = -1f;
+            ReflowSingletonButtons();
         }
 
         private IEnumerator RevealSelection(Transform part)
@@ -501,12 +498,13 @@ namespace UnityExplorer.Runtime
     {
         private float expandedHeight = 540f;
         internal GameObject Body;
+        internal float ComponentsHeight;
         internal bool Collapsed { get; private set; }
 
         internal DesignerHierarchyPanel(UIBase owner) : base(owner) { }
         public override string Name => "Aircraft Hierarchy";
         public override int MinWidth => 300;
-        public override int MinHeight => Collapsed ? 32 : 250;
+        public override int MinHeight => Collapsed ? 32 : Mathf.Max(250, Mathf.CeilToInt(ComponentsHeight) + 180);
         public override Vector2 DefaultAnchorMin => new Vector2(0.02f, 0.92f);
         public override Vector2 DefaultAnchorMax => DefaultAnchorMin;
         protected override PanelDragger CreatePanelDragger() => new UEPanelDragger(this);
