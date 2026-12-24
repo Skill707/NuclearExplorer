@@ -102,6 +102,7 @@ namespace UnityExplorer.Runtime
         private Component nextPlanformPart;
         private Type unitPartType, aeroPartType;
         private FieldInfo massField, massCenterField, wingAreaField, liftCenterField, liftNormalField;
+        private FieldInfo aeroPart2NacaField;
         private FieldInfo jointsField, connectedPartField, jointAnchorField;
         private GameObject jointLegend;
         private sealed class VisualTarget
@@ -1008,6 +1009,21 @@ namespace UnityExplorer.Runtime
                 throw new InvalidOperationException("AeroPart joint fields are unavailable.");
         }
 
+        private bool HasLiftProfile(Component part)
+        {
+            Type type = part.GetType();
+            if (type.FullName != "NuclearExplorer.Rotor.AeroPart2") return true;
+            if (aeroPart2NacaField == null)
+                aeroPart2NacaField = type.GetField("NACA", BindingFlags.Instance | BindingFlags.Public)
+                    ?? throw new MissingFieldException(type.FullName, "NACA");
+            string code = (aeroPart2NacaField.GetValue(part) as string ?? string.Empty).Trim();
+            if (code.StartsWith("NACA", StringComparison.OrdinalIgnoreCase)) code = code.Substring(4).Trim();
+            if (code.Length != 4) return false;
+            for (int i = 0; i < code.Length; i++)
+                if (code[i] < '0' || code[i] > '9') return false;
+            return code[2] != '0' || code[3] != '0';
+        }
+
         private void UpdateAeroOverlay()
         {
             if (!showMass && !showLift && !showAreas && !showJoints) return;
@@ -1049,7 +1065,8 @@ namespace UnityExplorer.Runtime
                         Vector3 offset = (Vector3)liftCenterField.GetValue(part);
                         if (!float.IsNaN(area) && !float.IsInfinity(area) && TryPreviewPoint(normal, view, offset, out Vector3 point))
                         {
-                            if (area > 0f) { liftSum += point * area; totalArea += area; }
+                            bool liftActive = area > 0f && (!showLift || HasLiftProfile(part));
+                            if (showLift && liftActive) { liftSum += point * area; totalArea += area; }
                             bool hiddenPart = viewMode.IsHidden(view);
                             if (showAreas && !hiddenPart)
                                 DrawVisualTarget(aeroTargets, ref usedAeroTargets, camera, point,
@@ -1059,7 +1076,7 @@ namespace UnityExplorer.Runtime
                             if (liftView)
                             {
                                 Vector3 direction = liftView.up.normalized;
-                                if (showLift && !hiddenPart && area > 0f)
+                                if (showLift && !hiddenPart && liftActive)
                                     DrawLiftArrow(camera, ref usedLines, point, direction, liftView.right, area);
                                 if (showAreas && !hiddenPart && GetCachedPlanform(part, view, liftView, point, out Vector3[] corners))
                                 {
