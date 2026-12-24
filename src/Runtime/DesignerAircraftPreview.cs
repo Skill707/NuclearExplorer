@@ -1,11 +1,16 @@
 using System.Collections;
 using System.Xml.Linq;
+using HarmonyLib;
 
 namespace UnityExplorer.Runtime
 {
     /// <summary>A non-simulated view of an aircraft's editable prefab.</summary>
     internal sealed class DesignerAircraftPreview
     {
+        private static bool controlSurfaceAwakePatched;
+        private static Type controlSurfaceType;
+        private static readonly HashSet<Component> previewControlSurfaces = new();
+        private readonly List<Component> ownedControlSurfaces = new();
         private readonly Dictionary<Transform, Transform> prefabTransforms = new();
         private readonly Dictionary<Transform, Transform> previewTransforms = new();
         private readonly Dictionary<Transform, TransformState> lastTransforms = new();
@@ -263,6 +268,7 @@ namespace UnityExplorer.Runtime
                     if (bone) rigBones.Add(pair.Key, bone);
                 }
                 view.SetActive(part.activeSelf);
+                DisablePreviewBehaviours(view.transform);
                 MarkChanged();
                 return part;
             }
@@ -386,6 +392,7 @@ namespace UnityExplorer.Runtime
         private static DesignerAircraftPreview Create(Component browser, AircraftCatalog.Entry entry, GameObject prefab,
             GameObject displayed, Transform spawn, Vector3 spawnPosition, Quaternion spawnRotation)
         {
+            EnsureControlSurfaceAwakePatch();
             Vector3 prefabScale = prefab.transform.localScale;
 
             var result = new DesignerAircraftPreview { PrefabRoot = prefab, browser = browser, displayedAircraft = displayed, entry = entry,
@@ -417,6 +424,7 @@ namespace UnityExplorer.Runtime
                 result.PreviewRoot.transform.localScale = prefabScale;
                 result.RefreshHiddenParts();
                 result.PreviewRoot.SetActive(true);
+                DisablePreviewBehaviours(result.PreviewRoot.transform);
                 result.RestorePreviewHierarchy();
                 result.PreviewRoot.transform.position = spawnPosition;
                 result.PreviewRoot.transform.rotation = spawnRotation;
@@ -466,6 +474,8 @@ namespace UnityExplorer.Runtime
                 catch (Exception ex) { ExplorerCore.LogWarning("Could not restore Encyclopedia aircraft physics: " + ex.Message); }
             }
             hiddenComponents.Clear();
+            foreach (Component component in ownedControlSurfaces) previewControlSurfaces.Remove(component);
+            ownedControlSurfaces.Clear();
             hiddenSet.Clear();
             frozenBodies.Clear();
             frozenSet.Clear();
@@ -704,6 +714,30 @@ namespace UnityExplorer.Runtime
         private static Type FindType(string name)
             => AppDomain.CurrentDomain.GetAssemblies().Select(assembly => assembly.GetType(name, false)).FirstOrDefault(type => type != null);
 
+        private static void EnsureControlSurfaceAwakePatch()
+        {
+            if (controlSurfaceAwakePatched) return;
+            Type type = FindType("ControlSurface") ?? throw new TypeLoadException("ControlSurface");
+            MethodInfo awake = type.GetMethod("Awake", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                ?? throw new MissingMethodException(type.FullName, "Awake");
+            ExplorerCore.Harmony.Patch(awake, prefix: new HarmonyMethod(typeof(DesignerAircraftPreview), nameof(BeforeControlSurfaceAwake)));
+            controlSurfaceType = type;
+            controlSurfaceAwakePatched = true;
+        }
+
+        private static bool BeforeControlSurfaceAwake(Component __instance)
+        {
+            return !__instance || !previewControlSurfaces.Contains(__instance);
+        }
+
+        private static void DisablePreviewBehaviours(Transform node)
+        {
+            foreach (Component component in node.gameObject.GetComponents<Component>())
+                if (component is Behaviour behaviour && !(component is Light) && !(component is Canvas) && !(component is BlenderRigLink))
+                    behaviour.enabled = false;
+            for (int i = 0; i < node.childCount; i++) DisablePreviewBehaviours(node.GetChild(i));
+        }
+
         private static void BuildMapping(Transform preview, Transform prefab, Dictionary<Transform, Transform> result,
             Dictionary<Transform, Transform> reverse)
         {
@@ -718,6 +752,8 @@ namespace UnityExplorer.Runtime
             foreach (Component component in node.gameObject.GetComponents<Component>())
             {
                 if (!component) continue;
+                if (controlSurfaceType.IsInstanceOfType(component) && previewControlSurfaces.Add(component))
+                    ownedControlSurfaces.Add(component);
                 if (component is Behaviour behaviour && !(component is Light) && !(component is Canvas) && !(component is BlenderRigLink))
                     behaviour.enabled = false;
                 if (IsType(component, "UnityEngine.Rigidbody"))
