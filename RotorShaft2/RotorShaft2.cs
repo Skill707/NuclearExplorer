@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using BepInEx;
 using HarmonyLib;
+using NuclearOption.Jobs;
 using UnityEngine;
 using UnityExplorer.Runtime;
 
@@ -21,6 +22,19 @@ namespace NuclearExplorer.Rotor
             harmony.Patch(AccessTools.Method(typeof(SwashRotor), "GetDistanceFromAxis"), prefix: new HarmonyMethod(typeof(RotorPlugin), nameof(Distance)));
             harmony.Patch(AccessTools.Method(typeof(SwashRotor), "SampleForces"),
                 transpiler: new HarmonyMethod(typeof(RotorPlugin), nameof(UseRotorPlane)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(AeroPart), "ApplyJobFields"),
+                postfix: new HarmonyMethod(typeof(RotorPlugin), nameof(ShowAeroPartForce)));
+        }
+        private static void ShowAeroPartForce(AeroPart __instance, ref PtrAllocation<AeroPartFields> ___JobFields)
+        {
+            if (!PlayerSettings.debugVis || __instance is AeroPart2 || !___JobFields.IsCreated || !__instance.rb) return;
+            if (__instance.HasSimplePhysics() && __instance.IsDetached()) return;
+            ref AeroPartFields fields = ref ___JobFields.Ref();
+            if (fields.hasForce == JobForceType.NoForce) return;
+            Vector3 point = __instance.HasSimplePhysics()
+                ? __instance.LiftNormal.TransformPoint(__instance.CenterOfLift)
+                : __instance.rb.worldCenterOfMass;
+            AeroForceVisualization.Show(__instance, point, fields.force, false);
         }
         private static bool SetPitch(SwashRotor __instance)
         {

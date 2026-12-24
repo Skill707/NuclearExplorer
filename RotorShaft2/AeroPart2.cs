@@ -81,6 +81,7 @@ namespace NuclearExplorer.Rotor
                 if (!IsFinite(force) || !IsFinite(torque)) throw new InvalidOperationException("SP2JWing produced a non-finite force or moment.");
                 rb.AddForceAtPosition(force, point);
                 rb.AddTorque(torque);
+                AeroForceVisualization.Show(this, point, force, true);
             }
             catch (Exception ex) { ReportError(ex); }
         }
