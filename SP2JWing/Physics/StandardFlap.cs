@@ -77,6 +77,26 @@ public sealed class StandardFlap : IDisposable
             transformIndex, 1, firstSliceCoverage, lastSliceCoverage);
     }
 
+    /// <summary>Apply the original SP2 standard flap calculation to one existing wing polar.</summary>
+    public static void ApplyToPolar(float deflectionRadians, float surfaceFraction, float coverage,
+        in SliceData data, in SliceAeroData aero, ref SlicePolar polar)
+    {
+        FlapPhysicsInitialization.EnsureInitialized();
+        ApplyToPolarCore(deflectionRadians, surfaceFraction, coverage, in data, in aero, ref polar);
+    }
+
+    [BurstCompile]
+    private static void ApplyToPolarCore(float deflectionRadians, float surfaceFraction, float coverage,
+        in SliceData data, in SliceAeroData aero, ref SlicePolar polar)
+    {
+        ref readonly StandardPhysicsFunctions.FlapPhysics flap = ref StandardPhysicsFunctions.FlapPhysics.Instance;
+        flap.PlainFlapPhysics(deflectionRadians, surfaceFraction, coverage, in data, in aero, out float liftIncrement, out float clMaxIncrement);
+        polar.ApplyLiftIncrement(liftIncrement);
+        polar.ApplyCLMaxIncrement(clMaxIncrement);
+        float liftLocation = StandardPhysicsFunctions.ComputePlainSplitFlapIncrementalLoadPressureLocation(surfaceFraction);
+        polar.ApplyFlapMoment(liftIncrement, liftLocation);
+    }
+
     [BurstCompile]
     [MonoPInvokeCallback(typeof(ControlSurfaceRuntimeUpdateFunction.RuntimeUpdateDelegate))]
     private static unsafe void UpdateRuntime(ref ControlSurfaceRuntimeArgs args, void* data)
@@ -91,7 +111,6 @@ public sealed class StandardFlap : IDisposable
     {
         float deflection = args.controls[0] * runtime.MaxDeflection;
         args.transforms[0] = RigidTransform.AxisAngle(math.right(), -deflection);
-        ref readonly StandardPhysicsFunctions.FlapPhysics flap = ref StandardPhysicsFunctions.FlapPhysics.Instance;
         for (int i = 0; i < args.SliceCount; i++)
         {
             SliceData data = args.sliceData[i];
@@ -100,11 +119,7 @@ public sealed class StandardFlap : IDisposable
             float coverage = args.Coverage(i);
             float t = math.unlerp(runtime.Range.x, runtime.Range.y, data.spanPosition);
             float surfaceFraction = (math.lerp(runtime.StartPos.x, runtime.StartPos.y, t) - data.ZRange.y) / data.chordLength;
-            flap.PlainFlapPhysics(deflection, surfaceFraction, coverage, in data, in aero, out float liftIncrement, out float clMaxIncrement);
-            polar.ApplyLiftIncrement(liftIncrement);
-            polar.ApplyCLMaxIncrement(clMaxIncrement);
-            float liftLocation = StandardPhysicsFunctions.ComputePlainSplitFlapIncrementalLoadPressureLocation(surfaceFraction);
-            polar.ApplyFlapMoment(liftIncrement, liftLocation);
+            ApplyToPolarCore(deflection, surfaceFraction, coverage, in data, in aero, ref polar);
             args.slicePolar[i] = polar;
         }
     }

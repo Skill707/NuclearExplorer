@@ -31,6 +31,7 @@ public sealed class Naca4Profile : IAirfoil
     private readonly StandardPhysicsFunctions.StandardAirfoilParams standardParameters;
 
     public string Designation { get; }
+    public StandardPhysicsFunctions.StandardAirfoilParams StandardParameters => standardParameters;
     public float LeadingEdgeRadius => 1.1019f * thicknessScale * thicknessScale;
 
     public Naca4Profile(string designation)

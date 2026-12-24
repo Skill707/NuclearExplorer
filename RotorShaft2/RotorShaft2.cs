@@ -24,6 +24,16 @@ namespace NuclearExplorer.Rotor
                 transpiler: new HarmonyMethod(typeof(RotorPlugin), nameof(UseRotorPlane)));
             harmony.Patch(AccessTools.DeclaredMethod(typeof(AeroPart), "ApplyJobFields"),
                 postfix: new HarmonyMethod(typeof(RotorPlugin), nameof(ShowAeroPartForce)));
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(ControlSurface), "ApplyJobFields"),
+                postfix: new HarmonyMethod(typeof(RotorPlugin), nameof(CaptureFlapDeflection)));
+        }
+        private static void CaptureFlapDeflection(ControlSurface __instance, ref PtrAllocation<ControlSurfaceFields> ___JobFields)
+        {
+            if (!___JobFields.IsCreated) return;
+            AeroPart2 flap = __instance.GetComponent<AeroPart2>();
+            if (!flap || !flap.StandardFlapWing) return;
+            ref ControlSurfaceFields fields = ref ___JobFields.Ref();
+            flap.CaptureFlapAngle(__instance, fields.currentPitch + fields.currentRoll + fields.currentYaw);
         }
         private static void ShowAeroPartForce(AeroPart __instance, ref PtrAllocation<AeroPartFields> ___JobFields)
         {
