@@ -10,7 +10,7 @@ namespace UnityExplorer.Runtime
             internal Mesh Mesh;
             internal object Buffer, Request;
             internal int Count, Stride, Offset, Format;
-            internal bool Indices;
+            internal bool Indices, UV;
             internal IndexRange[] Ranges;
         }
 
@@ -20,6 +20,8 @@ namespace UnityExplorer.Runtime
         private readonly Queue<Mesh> queued = new();
         private readonly Dictionary<Mesh, int[]> indexCache = new();
         private readonly Queue<Mesh> indexQueued = new();
+        private readonly Dictionary<Mesh, Vector2[]> uvCache = new();
+        private readonly Queue<Mesh> uvQueued = new();
         private readonly List<Pending> pending = new();
         private bool queueIndicesNext;
         private bool warningLogged;
@@ -65,8 +67,27 @@ namespace UnityExplorer.Runtime
             return null;
         }
 
+        internal Vector2[] GetUV(Mesh mesh)
+        {
+            if (!mesh) return null;
+            if (uvCache.TryGetValue(mesh, out Vector2[] result)) return result;
+            uvCache.Add(mesh, null);
+            try
+            {
+                PropertyInfo readable = typeof(Mesh).GetProperty("isReadable", BindingFlags.Public | BindingFlags.Instance);
+                if (readable != null && (bool)readable.GetValue(mesh, null)) return uvCache[mesh] = mesh.uv;
+                Type attribute = typeof(Mesh).Assembly.GetType("UnityEngine.Rendering.VertexAttribute");
+                MethodInfo has = typeof(Mesh).GetMethod("HasVertexAttribute");
+                if (attribute == null || has == null || !(bool)has.Invoke(mesh, new[] { Enum.ToObject(attribute, 4) }))
+                    return uvCache[mesh] = new Vector2[0];
+                uvQueued.Enqueue(mesh);
+            }
+            catch (Exception ex) { Warn(ex); }
+            return null;
+        }
+
         internal bool IsPending(Mesh mesh)
-            => mesh && (queued.Contains(mesh) || indexQueued.Contains(mesh) || pending.Any(job => job.Mesh == mesh));
+            => mesh && (queued.Contains(mesh) || indexQueued.Contains(mesh) || uvQueued.Contains(mesh) || pending.Any(job => job.Mesh == mesh));
 
         internal void Update()
         {
@@ -99,6 +120,18 @@ namespace UnityExplorer.Runtime
                         }
                         if (job.Mesh) indexCache[job.Mesh] = indices.ToArray();
                     }
+                    else if (job.UV)
+                    {
+                        if (bytes.Length < job.Count * job.Stride) throw new InvalidOperationException("GPU UV buffer is shorter than expected.");
+                        int size = job.Format == 0 ? 4 : job.Format == 1 || job.Format == 4 || job.Format == 5 ? 2 : 1;
+                        var uv = new Vector2[job.Count];
+                        for (int v = 0; v < uv.Length; v++)
+                        {
+                            int offset = v * job.Stride + job.Offset;
+                            uv[v] = new Vector2(ReadAttribute(bytes, offset, job.Format), ReadAttribute(bytes, offset + size, job.Format));
+                        }
+                        if (job.Mesh) uvCache[job.Mesh] = uv;
+                    }
                     else
                     {
                         if (bytes.Length < job.Count * job.Stride) throw new InvalidOperationException("GPU mesh buffer is shorter than expected.");
@@ -125,10 +158,11 @@ namespace UnityExplorer.Runtime
                     }
                 }
             }
-            if (pending.Count >= MaxPending || (queued.Count == 0 && indexQueued.Count == 0)) return;
+            if (pending.Count >= MaxPending || (queued.Count == 0 && indexQueued.Count == 0 && uvQueued.Count == 0)) return;
             bool readIndices = indexQueued.Count > 0 && (queued.Count == 0 || queueIndicesNext);
             queueIndicesNext = !readIndices;
-            Mesh mesh = readIndices ? indexQueued.Dequeue() : queued.Dequeue();
+            bool readUV = !readIndices && queued.Count == 0 && uvQueued.Count > 0;
+            Mesh mesh = readIndices ? indexQueued.Dequeue() : readUV ? uvQueued.Dequeue() : queued.Dequeue();
             if (!mesh) return;
             object buffer = null;
             try
@@ -141,16 +175,17 @@ namespace UnityExplorer.Runtime
                 }
                 Type attributeType = meshType.Assembly.GetType("UnityEngine.Rendering.VertexAttribute")
                     ?? throw new NotSupportedException("Mesh vertex layout API is unavailable.");
-                object position = Enum.ToObject(attributeType, 0);
+                object position = Enum.ToObject(attributeType, readUV ? 4 : 0);
                 int stream = (int)meshType.GetMethod("GetVertexAttributeStream").Invoke(mesh, new[] { position });
                 int offset = (int)meshType.GetMethod("GetVertexAttributeOffset").Invoke(mesh, new[] { position });
                 int dimension = (int)meshType.GetMethod("GetVertexAttributeDimension").Invoke(mesh, new[] { position });
                 int format = Convert.ToInt32(meshType.GetMethod("GetVertexAttributeFormat").Invoke(mesh, new[] { position }));
                 int stride = (int)meshType.GetMethod("GetVertexBufferStride").Invoke(mesh, new object[] { stream });
                 int count = mesh.vertexCount;
-                int size = format == 0 ? 4 : format == 1 ? 2 : 0;
-                if (size == 0 || dimension < 3 || count <= 0 || stride <= 0 || offset < 0 || offset + size * 3 > stride || (long)count * stride > MaxBytes)
-                    throw new NotSupportedException("Unsupported mesh position format or buffer size.");
+                int size = format == 0 ? 4 : format == 1 || (readUV && (format == 4 || format == 5)) ? 2 : readUV && (format == 2 || format == 3) ? 1 : 0;
+                int components = readUV ? 2 : 3;
+                if (size == 0 || dimension < components || count <= 0 || stride <= 0 || offset < 0 || offset + size * components > stride || (long)count * stride > MaxBytes)
+                    throw new NotSupportedException("Unsupported mesh vertex format or buffer size.");
                 buffer = meshType.GetMethod("GetVertexBuffer", new[] { typeof(int) }).Invoke(mesh, new object[] { stream });
                 if (buffer == null) throw new InvalidOperationException("Mesh vertex buffer is unavailable.");
                 Type readback = meshType.Assembly.GetType("UnityEngine.Rendering.AsyncGPUReadback")
@@ -158,7 +193,7 @@ namespace UnityExplorer.Runtime
                 MethodInfo requestMethod = readback.GetMethods(BindingFlags.Public | BindingFlags.Static)
                     .First(m => m.Name == "Request" && m.GetParameters().Length == 2 && m.GetParameters()[0].ParameterType.IsInstanceOfType(buffer));
                 object request = requestMethod.Invoke(null, new[] { buffer, null });
-                pending.Add(new Pending { Mesh = mesh, Buffer = buffer, Request = request, Count = count, Stride = stride, Offset = offset, Format = format });
+                pending.Add(new Pending { Mesh = mesh, Buffer = buffer, Request = request, Count = count, Stride = stride, Offset = offset, Format = format, UV = readUV });
                 buffer = null;
             }
             catch (Exception ex) { Warn(ex); }
@@ -207,6 +242,15 @@ namespace UnityExplorer.Runtime
             finally { (buffer as IDisposable)?.Dispose(); }
         }
 
+        private static float ReadAttribute(byte[] bytes, int offset, int format)
+        {
+            if (format == 2) return bytes[offset] / 255f;
+            if (format == 3) return Math.Max(-1f, unchecked((sbyte)bytes[offset]) / 127f);
+            if (format == 4) return BitConverter.ToUInt16(bytes, offset) / 65535f;
+            if (format == 5) return Math.Max(-1f, BitConverter.ToInt16(bytes, offset) / 32767f);
+            return ReadNumber(bytes, offset, format);
+        }
+
         private static float ReadNumber(byte[] bytes, int offset, int format)
         {
             if (format == 0) return BitConverter.ToSingle(bytes, offset);
@@ -236,8 +280,10 @@ namespace UnityExplorer.Runtime
             pending.Clear();
             queued.Clear();
             indexQueued.Clear();
+            uvQueued.Clear();
             cache.Clear();
             indexCache.Clear();
+            uvCache.Clear();
         }
     }
 }
