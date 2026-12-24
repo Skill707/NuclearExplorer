@@ -28,6 +28,7 @@ public sealed class Naca4Profile : IAirfoil
     private static RuntimeAirfoil.EvaluateAirfoilDelegate evaluationDelegate;
     private static FunctionPointer<RuntimeAirfoil.EvaluateAirfoilDelegate> evaluationPointer;
     private readonly float camberHeight, camberPosition, thicknessScale;
+    private readonly StandardPhysicsFunctions.StandardAirfoilParams standardParameters;
 
     public string Designation { get; }
     public float LeadingEdgeRadius => 1.1019f * thicknessScale * thicknessScale;
@@ -45,6 +46,7 @@ public sealed class Naca4Profile : IAirfoil
         camberHeight = (code[0] - '0') * 0.01f;
         camberPosition = (code[1] - '0') * 0.1f;
         thicknessScale = thickness * 0.01f;
+        standardParameters = StandardPhysicsFunctions.ComputeStandardAirfoilParameters(this);
     }
 
     public float2 SamplePoint(float x)
@@ -65,9 +67,8 @@ public sealed class Naca4Profile : IAirfoil
     /// <summary>Calculates the original SP2 polar without allocating a runtime function pointer.</summary>
     public SlicePolar EvaluatePolar(float chordReynolds, float freeStreamMach)
     {
-        var parameters = StandardPhysicsFunctions.ComputeStandardAirfoilParameters(this);
         var data = new RuntimeData { camberHeight = camberHeight, camberPos = camberPosition };
-        EvaluateCore(chordReynolds, freeStreamMach, in data, in parameters, out SlicePolar polar);
+        EvaluateCore(chordReynolds, freeStreamMach, in data, in standardParameters, out SlicePolar polar);
         return polar;
     }
 
@@ -84,11 +85,10 @@ public sealed class Naca4Profile : IAirfoil
             }
             pointer = evaluationPointer;
         }
-        var parameters = StandardPhysicsFunctions.ComputeStandardAirfoilParameters(this);
         void* data = UnsafeUtility.Malloc(UnsafeUtility.SizeOf<RuntimeData>(), UnsafeUtility.AlignOf<RuntimeData>(), Allocator.Persistent);
         if (data == null) throw new OutOfMemoryException("Could not allocate NACA profile data.");
         *(RuntimeData*)data = new RuntimeData { camberHeight = camberHeight, camberPos = camberPosition };
-        return new Naca4RuntimeProfile(new RuntimeAirfoil { data = data, function = pointer, standardAirfoilParams = parameters });
+        return new Naca4RuntimeProfile(new RuntimeAirfoil { data = data, function = pointer, standardAirfoilParams = standardParameters });
     }
 
     [BurstCompile]

@@ -6,6 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>latest</LangVersion>
     <GameManagedPath Condition="'$(GameManagedPath)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\SimplePlanes 2\SimplePlanes 2_Data\Managed</GameManagedPath>
+    <MathNetPath Condition="'$(MathNetPath)' == ''">$(GameManagedPath)\MathNet.Numerics.dll</MathNetPath>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Physics\**\*.cs" />
@@ -14,6 +15,6 @@
     <Reference Include="Unity.Collections"><HintPath>$(GameManagedPath)\Unity.Collections.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Unity.Mathematics"><HintPath>$(GameManagedPath)\Unity.Mathematics.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Unity.Burst"><HintPath>$(GameManagedPath)\Unity.Burst.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="MathNet.Numerics"><HintPath>$(GameManagedPath)\MathNet.Numerics.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="MathNet.Numerics"><HintPath>$(MathNetPath)</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>
