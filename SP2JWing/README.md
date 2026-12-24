@@ -32,6 +32,28 @@ var polar = profile.EvaluatePolar(1_000_000f, 0.1f); // число Рейнол�
 
 Для расчёта крыла через Unity Jobs профиль передаётся в сечение через `profile.CreateRuntimeProfile()` и `runtimeProfile.ConfigureSlice(ref slice)`. Runtime-профиль владеет выделенной памятью: его можно освободить через `Dispose` только после завершения всех использующих его заданий и прекращения использования соответствующих сечений.
 
+## Управляющая поверхность
+
+`StandardFlap` содержит перенесённый runtime-расчёт `StandardFlapScript` SP2: по входу управления вычисляет поворот поверхности и изменяет поляры затронутых сечений, включая максимальный коэффициент подъёмной силы и момент. Угол задаётся в градусах; для входа предусмотрен диапазон от −1 до 1. Поверхность не создаёт меш и не получает управление из игры самостоятельно.
+
+```csharp
+// Границы поверхности и координаты шарнира задаются в системе координат сечений крыла.
+var flap = new StandardFlap(maxDeflectionDegrees, spanRange, hingePositions);
+frame.ControlSurfaces[0] = flap.CreateWrapper(
+    sliceStart, sliceCount, controlIndex, transformIndex,
+    firstSliceCoverage, lastSliceCoverage);
+frame.Controls[controlIndex] = controlInput;
+frame.ForceScale = 1f;
+frame.LiftScale = 1f;
+frame.ZeroLiftDragScale = 1f;
+frame.ViscousLiftDragMultiplier = 1f;
+var handle = WingPhysicsPipeline.Schedule(in frame, solver);
+handle.Complete();
+// frame.SurfaceTransforms[transformIndex] содержит рассчитанный поворот.
+```
+
+`spanRange` содержит координаты начала и конца поверхности по размаху; `hingePositions` — координаты шарнира у этих двух концов в той же системе, что и `SliceData.ZRange`. Вызывающий код создаёт и заполняет массивы `frame`, передаёт доли покрытия первого и последнего сечения и применяет рассчитанный transform к модели. Масштабы сил в примере выставлены в `1`: нулевые значения по умолчанию обнуляют соответствующие силы. `StandardFlap` владеет данными функции: вызвать `Dispose()` можно только после завершения всех заданий и прекращения использования созданных ею wrapper. Перед повторным запуском с тем же wrapper объект должен оставаться живым.
+
 Это ядро физики, а не полный JWing Designer: `JWingScript`, `JWingData` и создание геометрии в проект пока не включены. Unity, Burst, Collections и Mathematics нужны во время работы; lifting-line также использует `MathNet.Numerics`. Работа в Unity и совместимость с Nuclear Option пока не проверялись.
 
 Код SP2 восстановлен из игровой сборки с помощью ILSpy; имена локальных переменных и представление сгенерированного компилятором кода могут отличаться от исходных.
