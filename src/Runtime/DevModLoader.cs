@@ -7,7 +7,7 @@ namespace UnityExplorer.Runtime;
 internal static class DevModLoader
 {
     [Serializable]
-    private sealed class Manifest
+    public sealed class Manifest
     {
         public string modName;
         public int schemaVersion;
@@ -19,7 +19,7 @@ internal static class DevModLoader
     }
 
     [Serializable]
-    private sealed class AssetPatch
+    public sealed class AssetPatch
     {
         public LocationRef GameAsset;
         public string SourceBundle;
@@ -27,7 +27,7 @@ internal static class DevModLoader
     }
 
     [Serializable]
-    private sealed class LocationRef
+    public sealed class LocationRef
     {
         public string id;
         public AssetReference asset;
@@ -38,7 +38,7 @@ internal static class DevModLoader
     }
 
     [Serializable]
-    private sealed class AssetReference
+    public sealed class AssetReference
     {
         public string locator;
         public string name;
@@ -46,7 +46,7 @@ internal static class DevModLoader
     }
 
     [Serializable]
-    private sealed class AddressableOverride
+    public sealed class AddressableOverride
     {
         public string guid;
         public string subObjectName;
@@ -55,78 +55,78 @@ internal static class DevModLoader
     }
 
     [Serializable]
-    private sealed class ModOperation
+    public sealed class ModOperation
     {
         public string opId;
         public string payloadJson;
     }
 
     [Serializable]
-    private sealed class EncyclopediaPayload { public AssetReference[] entries; }
+    public sealed class EncyclopediaPayload { public AssetReference[] entries; }
 
     [Serializable]
-    private sealed class HintsPayload { public HintEntry[] hints; }
+    public sealed class HintsPayload { public HintEntry[] hints; }
 
     [Serializable]
-    private sealed class HintEntry { public string type; public string text; }
+    public sealed class HintEntry { public string type; public string text; }
 
     [Serializable]
-    private sealed class LoadingScreensPayload { public AssetReference[] imagesAssets; }
+    public sealed class LoadingScreensPayload { public AssetReference[] imagesAssets; }
 
     [Serializable]
-    private sealed class MissionsPayload
+    public sealed class MissionsPayload
     {
         public AssetReference[] MissionAssets;
         public string[] MissionGroups;
     }
 
     [Serializable]
-    private sealed class LegacyHangarPayload
+    public sealed class LegacyHangarPayload
     {
         public AssetReference BundleAsset;
         public string[] Hangars;
     }
 
     [Serializable]
-    private sealed class FindHangarPayload
+    public sealed class FindHangarPayload
     {
         public string HangarKey;
         public string[] AircraftNames;
     }
 
     [Serializable]
-    private sealed class AircraftHangarPayload
+    public sealed class AircraftHangarPayload
     {
         public string aircraftJsonKey;
         public HangarTarget[] hangars;
     }
 
     [Serializable]
-    private sealed class HangarTarget { public string hangarUnitJsonKey; public string[] hangarNames; }
+    public sealed class HangarTarget { public string hangarUnitJsonKey; public string[] hangarNames; }
 
     [Serializable]
-    private sealed class WeaponHardpointPayload
+    public sealed class WeaponHardpointPayload
     {
         public string weaponJsonKey;
         public AircraftTarget[] aircraft;
     }
 
     [Serializable]
-    private sealed class WeaponManagerPayload
+    public sealed class WeaponManagerPayload
     {
         public AssetReference bundleAsset;
         public WeaponManagerTarget[] weaponManagers;
     }
 
     [Serializable]
-    private sealed class WeaponManagerTarget
+    public sealed class WeaponManagerTarget
     {
         public AssetReference gameAsset;
         public int[] hardpointSetIndices;
     }
 
     [Serializable]
-    private sealed class AircraftTarget { public string aircraftJsonKey; public int[] hardpointIndices; }
+    public sealed class AircraftTarget { public string aircraftJsonKey; public int[] hardpointIndices; }
 
     private sealed class LoadedMod
     {
@@ -188,6 +188,7 @@ internal static class DevModLoader
     private static readonly List<UnityEngine.Object> pendingLoadingImages = new();
     private static readonly Dictionary<string, object> missionGroups = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, UnityEngine.Object> addressableAssets = new(StringComparer.OrdinalIgnoreCase);
+    private static MethodInfo jsonDeserializeMethod;
 
     private const string BundleExtension = ".nxmodbundle";
     private const string ManifestAssetName = "patch_manifest";
@@ -242,7 +243,7 @@ internal static class DevModLoader
 
     internal static void Update()
     {
-        if (!patchInstalled || reloading || Time.unscaledTime < nextScanTime) return;
+        if (!patchInstalled || currentEncyclopedia == null || reloading || Time.unscaledTime < nextScanTime) return;
         nextScanTime = Time.unscaledTime + 0.5f;
         try
         {
@@ -299,11 +300,13 @@ internal static class DevModLoader
                 {
                     TextAsset text = bundle.LoadAsset<TextAsset>(ManifestAssetName);
                     if (!text) throw new InvalidDataException("Bundle has no patch_manifest: " + Path.GetFileName(path));
-                    Manifest manifest = JsonUtility.FromJson<Manifest>(text.text);
+                    Manifest manifest = DeserializeJson<Manifest>(text.text);
                     if (manifest == null || IsBlank(manifest.modName))
                         throw new InvalidDataException("Invalid manifest in " + Path.GetFileName(path));
                     if (manifest.schemaVersion > 4)
                         throw new InvalidDataException("Unsupported dev manifest schema " + manifest.schemaVersion);
+                    ExplorerCore.Log("Dev manifest " + manifest.modName + ": " + (manifest.Ops?.Count ?? 0) + " ops, " +
+                        (manifest.Patches?.Count ?? 0) + " patches, " + (manifest.Addressables?.Count ?? 0) + " addressables.");
                     replacements.Add(new LoadedMod { Path = path, LastWriteUtcTicks = writeTicks, Bundle = bundle, Manifest = manifest });
                 }
                 catch { bundle.Unload(true); throw; }
@@ -398,18 +401,25 @@ internal static class DevModLoader
     private static void RegisterDefinitions(object encyclopedia, List<LoadedMod> mods)
     {
         if (encyclopedia == null) throw new InvalidOperationException("Encyclopedia is not ready.");
+        int registeredCount = 0;
         IDictionary lookup = GetStaticDictionary("Encyclopedia", "Lookup");
         IDictionary weaponLookup = GetStaticDictionary("Encyclopedia", "WeaponLookup");
         IList index = GetList(encyclopedia, "IndexLookup");
         foreach (LoadedMod mod in mods)
         foreach (ModOperation operation in mod.Manifest.Ops ?? new List<ModOperation>())
         {
+            ExplorerCore.Log("Dev mod " + mod.Manifest.modName + " manifest op: " + (operation?.opId ?? "<null>"));
             if (operation?.opId != "OpAddToEncyclopedia" || string.IsNullOrEmpty(operation.payloadJson)) continue;
-            EncyclopediaPayload payload = JsonUtility.FromJson<EncyclopediaPayload>(operation.payloadJson);
+            EncyclopediaPayload payload = DeserializeJson<EncyclopediaPayload>(operation.payloadJson);
+            ExplorerCore.Log("Dev mod " + mod.Manifest.modName + " encyclopedia entries: " + (payload?.entries?.Length ?? 0));
             foreach (AssetReference reference in payload?.entries ?? new AssetReference[0])
             {
                 UnityEngine.Object asset = ResolveBundleAsset(mod, reference);
-                if (!asset) continue;
+                if (!asset)
+                {
+                    ExplorerCore.LogWarning("Dev mod " + mod.Manifest.modName + " definition asset not found in bundle: " + reference?.locator);
+                    continue;
+                }
                 object definition = asset;
                 string key = GetStringMember(definition, "jsonKey");
                 if (IsBlank(key)) throw new InvalidDataException("Mod definition has no jsonKey: " + asset.name);
@@ -426,8 +436,10 @@ internal static class DevModLoader
                 lookupIndex?.SetValue(asset, Convert.ChangeType(index.Count, Nullable.GetUnderlyingType(lookupIndex.PropertyType) ?? lookupIndex.PropertyType), null);
                 index.Add(asset);
                 mod.RegisteredDefinitions.Add(asset);
+                registeredCount++;
             }
         }
+        ExplorerCore.Log("Registered " + registeredCount + " dev definition(s) from " + mods.Count + " bundle(s).");
     }
 
     private static void ApplyOperations(List<LoadedMod> mods, List<AppliedValue> applied)
@@ -444,8 +456,12 @@ internal static class DevModLoader
             if (string.IsNullOrEmpty(operation?.payloadJson)) continue;
             if (operation.opId == "OpAddAircraftToHangars")
             {
-                AircraftHangarPayload payload = JsonUtility.FromJson<AircraftHangarPayload>(operation.payloadJson);
-                if (payload == null || lookup == null || !lookup.Contains(payload.aircraftJsonKey)) continue;
+                AircraftHangarPayload payload = DeserializeJson<AircraftHangarPayload>(operation.payloadJson);
+                if (payload == null || lookup == null || !lookup.Contains(payload.aircraftJsonKey))
+                {
+                    ExplorerCore.LogWarning("Dev hangar operation could not find aircraft jsonKey '" + payload?.aircraftJsonKey + "' in Encyclopedia.Lookup.");
+                    continue;
+                }
                 object aircraft = lookup[payload.aircraftJsonKey];
                 foreach (HangarTarget target in payload.hangars ?? new HangarTarget[0])
                     foreach (string name in target?.hangarNames ?? new string[0])
@@ -454,7 +470,7 @@ internal static class DevModLoader
             }
             else if (operation.opId == "OpAddWeaponToHardpoint")
             {
-                WeaponHardpointPayload payload = JsonUtility.FromJson<WeaponHardpointPayload>(operation.payloadJson);
+                WeaponHardpointPayload payload = DeserializeJson<WeaponHardpointPayload>(operation.payloadJson);
                 if (payload == null || weaponLookup == null || !weaponLookup.Contains(payload.weaponJsonKey) || lookup == null) continue;
                 object weapon = weaponLookup[payload.weaponJsonKey];
                 foreach (AircraftTarget target in payload.aircraft ?? new AircraftTarget[0])
@@ -480,7 +496,7 @@ internal static class DevModLoader
             }
             else if (operation.opId == "OpAddWeaponMountToWeaponManager")
             {
-                WeaponManagerPayload payload = JsonUtility.FromJson<WeaponManagerPayload>(operation.payloadJson);
+                WeaponManagerPayload payload = DeserializeJson<WeaponManagerPayload>(operation.payloadJson);
                 UnityEngine.Object weapon = ResolveBundleAsset(mod, payload?.bundleAsset);
                 if (!weapon) continue;
                 foreach (WeaponManagerTarget target in payload.weaponManagers ?? new WeaponManagerTarget[0])
@@ -502,14 +518,14 @@ internal static class DevModLoader
             }
             else if (operation.opId == "OpAddHints")
             {
-                HintsPayload payload = JsonUtility.FromJson<HintsPayload>(operation.payloadJson);
+                HintsPayload payload = DeserializeJson<HintsPayload>(operation.payloadJson);
                 foreach (HintEntry hint in payload?.hints ?? new HintEntry[0])
                     if (!IsBlank(hint?.text))
                         pendingHints.Add(new HintData { Type = mod.Manifest.modName + " - " + (IsBlank(hint.type) ? "Did you know?" : hint.type), Text = hint.text });
             }
             else if (operation.opId == "OpAddLoadingScreens")
             {
-                LoadingScreensPayload payload = JsonUtility.FromJson<LoadingScreensPayload>(operation.payloadJson);
+                LoadingScreensPayload payload = DeserializeJson<LoadingScreensPayload>(operation.payloadJson);
                 foreach (AssetReference reference in payload?.imagesAssets ?? new AssetReference[0])
                 {
                     UnityEngine.Object image = ResolveBundleAsset(mod, reference);
@@ -519,12 +535,12 @@ internal static class DevModLoader
             }
             else if (operation.opId == "OpAddMissions")
             {
-                MissionsPayload payload = JsonUtility.FromJson<MissionsPayload>(operation.payloadJson);
+                MissionsPayload payload = DeserializeJson<MissionsPayload>(operation.payloadJson);
                 ApplyMissions(mod, payload, applied);
             }
             else if (operation.opId == "OpAddToHangar")
             {
-                LegacyHangarPayload payload = JsonUtility.FromJson<LegacyHangarPayload>(operation.payloadJson);
+                LegacyHangarPayload payload = DeserializeJson<LegacyHangarPayload>(operation.payloadJson);
                 UnityEngine.Object aircraft = ResolveBundleAsset(mod, payload?.BundleAsset);
                 if (aircraft)
                     foreach (string hangar in payload?.Hangars ?? new string[0])
@@ -532,7 +548,7 @@ internal static class DevModLoader
             }
             else if (operation.opId == "OpFindAircraftToHangar")
             {
-                FindHangarPayload payload = JsonUtility.FromJson<FindHangarPayload>(operation.payloadJson);
+                FindHangarPayload payload = DeserializeJson<FindHangarPayload>(operation.payloadJson);
                 foreach (string aircraftName in payload?.AircraftNames ?? new string[0])
                     AddNamedHangarRule(payload?.HangarKey, null, aircraftName);
             }
@@ -1086,6 +1102,28 @@ internal static class DevModLoader
             if (field != null) return field;
         }
         return null;
+    }
+
+    private static T DeserializeJson<T>(string json)
+    {
+        if (jsonDeserializeMethod == null)
+        {
+            Type convertType = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(assembly => assembly.GetType("Newtonsoft.Json.JsonConvert", false))
+                .FirstOrDefault(type => type != null);
+            if (convertType == null)
+            {
+                try { convertType = Assembly.Load("Newtonsoft.Json").GetType("Newtonsoft.Json.JsonConvert", false); }
+                catch { }
+            }
+            if (convertType == null) throw new InvalidOperationException("Newtonsoft.Json.JsonConvert is unavailable.");
+            jsonDeserializeMethod = convertType.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(method => method.Name == "DeserializeObject" && method.IsGenericMethodDefinition &&
+                                          method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType == typeof(string));
+            if (jsonDeserializeMethod == null) throw new MissingMethodException(convertType.FullName, "DeserializeObject<T>(string)");
+        }
+
+        return (T)jsonDeserializeMethod.MakeGenericMethod(typeof(T)).Invoke(null, new object[] { json });
     }
 
     private static bool CanAssign(object original, object replacement)

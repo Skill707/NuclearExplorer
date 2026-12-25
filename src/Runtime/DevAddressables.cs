@@ -5,13 +5,14 @@ using System.Reflection.Emit;
 namespace UnityExplorer.Runtime;
 
 /// <summary>Registers manifest GUID overrides with Unity Addressables without a compile-time package dependency.</summary>
-internal static class DevAddressables
+public static class DevAddressables
 {
     private const string ProviderId = "NuclearExplorer.DevAddressableProvider";
     private static bool initialized;
     private static Type locationType;
     private static Type resourceLocationInterface;
     private static Type providerBehaviourFlagsType;
+    private static int locationConstructorParameterCount;
 
     internal static void Initialize()
     {
@@ -33,12 +34,20 @@ internal static class DevAddressables
 
         object resourceManager = addressablesType.GetProperty("ResourceManager", BindingFlags.Public | BindingFlags.Static)?.GetValue(null, null);
         object providers = resourceManager?.GetType().GetProperty("ResourceProviders", BindingFlags.Public | BindingFlags.Instance)?.GetValue(resourceManager, null);
-        if (!(providers is IList providerList)) throw new InvalidOperationException("Addressables ResourceProviders list is unavailable.");
-        providerList.Add(provider);
+        if (providers == null) throw new InvalidOperationException("Addressables ResourceProviders list is unavailable.");
+        MethodInfo addProvider = providers.GetType().GetMethod("Add", new[] { providerInterface });
+        if (addProvider == null) throw new MissingMethodException(providers.GetType().FullName, "Add(IResourceProvider)");
+        addProvider.Invoke(providers, new[] { provider });
         MethodInfo addLocator = addressablesType.GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .FirstOrDefault(method => method.Name == "AddResourceLocator" && method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType.IsInstanceOfType(locator));
+            .FirstOrDefault(method =>
+            {
+                if (method.Name != "AddResourceLocator") return false;
+                ParameterInfo[] parameters = method.GetParameters();
+                return parameters.Length == 3 && parameters[0].ParameterType.IsInstanceOfType(locator) &&
+                       parameters.Skip(1).All(parameter => parameter.IsOptional);
+            });
         if (addLocator == null) throw new MissingMethodException(addressablesType.FullName, "AddResourceLocator");
-        addLocator.Invoke(null, new[] { locator });
+        addLocator.Invoke(null, new object[] { locator, null, null });
         initialized = true;
     }
 
@@ -59,11 +68,12 @@ internal static class DevAddressables
             .FirstOrDefault(ctor =>
             {
                 ParameterInfo[] args = ctor.GetParameters();
-                return args.Length == 4 && args[0].ParameterType == typeof(string) && args[1].ParameterType == typeof(string) &&
+                return (args.Length == 4 || args.Length == 5) && args[0].ParameterType == typeof(string) && args[1].ParameterType == typeof(string) &&
                        args[2].ParameterType == typeof(string) && args[3].ParameterType == typeof(Type);
             });
-        if (baseConstructor == null) throw new MissingMethodException(baseType.FullName, ".ctor(string,string,string,Type)");
+        if (baseConstructor == null) throw new MissingMethodException(baseType.FullName, ".ctor(string,string,string,Type, ...)");
         Type[] parameters = baseConstructor.GetParameters().Select(parameter => parameter.ParameterType).ToArray();
+        locationConstructorParameterCount = parameters.Length;
         ConstructorBuilder constructor = builder.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, parameters);
         ILGenerator il = constructor.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
@@ -113,7 +123,7 @@ internal static class DevAddressables
                 method.Name == "Provide" ? nameof(BridgeProvide) : nameof(BridgeRelease);
             parameterTypes = method.GetParameters().Select(parameter => parameter.ParameterType.IsValueType ? typeof(object) : typeof(object)).ToArray();
         }
-        return typeof(DevAddressables).GetMethod(bridgeName, BindingFlags.NonPublic | BindingFlags.Static, null, parameterTypes, null)
+        return typeof(DevAddressables).GetMethod(bridgeName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, parameterTypes, null)
             ?? throw new MissingMethodException(typeof(DevAddressables).FullName, bridgeName);
     }
 
@@ -137,7 +147,7 @@ internal static class DevAddressables
 
     private static void EmitLocate(ILGenerator il, MethodInfo method, ParameterInfo[] parameters)
     {
-        MethodInfo bridge = typeof(DevAddressables).GetMethod(nameof(BridgeLocate), BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo bridge = typeof(DevAddressables).GetMethod(nameof(BridgeLocate), BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
         LocalBuilder locations = il.DeclareLocal(typeof(object));
         LocalBuilder result = il.DeclareLocal(typeof(bool));
         il.Emit(OpCodes.Ldarg_1);
@@ -153,16 +163,16 @@ internal static class DevAddressables
         il.Emit(OpCodes.Ret);
     }
 
-    private static string BridgeLocatorId() => "NuclearExplorer.DevAddressables";
-    private static object BridgeKeys() => DevModLoader.GetAddressableGuids().Cast<object>().ToArray();
-    private static int BridgeCount() => DevModLoader.GetAddressableGuids().Length;
-    private static string BridgeProviderId() => ProviderId;
-    private static object BridgeBehaviourFlags() => Enum.ToObject(providerBehaviourFlagsType, 0);
-    private static Type BridgeDefaultType(object location) => location?.GetType().GetProperty("ResourceType")?.GetValue(location, null) as Type ?? typeof(UnityEngine.Object);
-    private static bool BridgeCanProvide(object type, object location) => location != null && location.GetType() == locationType;
-    private static void BridgeRelease(object location, object asset) { }
+    public static string BridgeLocatorId() => "NuclearExplorer.DevAddressables";
+    public static object BridgeKeys() => DevModLoader.GetAddressableGuids().Cast<object>().ToArray();
+    public static int BridgeCount() => DevModLoader.GetAddressableGuids().Length;
+    public static string BridgeProviderId() => ProviderId;
+    public static object BridgeBehaviourFlags() => Enum.ToObject(providerBehaviourFlagsType, 0);
+    public static Type BridgeDefaultType(object location) => location?.GetType().GetProperty("ResourceType")?.GetValue(location, null) as Type ?? typeof(UnityEngine.Object);
+    public static bool BridgeCanProvide(object type, object location) => location != null && location.GetType() == locationType;
+    public static void BridgeRelease(object location, object asset) { }
 
-    private static bool BridgeLocate(object key, Type requestedType, out object locations)
+    public static bool BridgeLocate(object key, Type requestedType, out object locations)
     {
         locations = null;
         string guid = key as string;
@@ -177,7 +187,12 @@ internal static class DevAddressables
         }
         if (string.IsNullOrEmpty(guid) || !DevModLoader.TryGetAddressableAsset(guid, out UnityEngine.Object asset)) return false;
         if (requestedType != null && !requestedType.IsInstanceOfType(asset)) return false;
-        object location = Activator.CreateInstance(locationType, new object[] { guid, guid, ProviderId, asset.GetType() });
+        var locationArguments = new object[locationConstructorParameterCount];
+        locationArguments[0] = guid;
+        locationArguments[1] = guid;
+        locationArguments[2] = ProviderId;
+        locationArguments[3] = asset.GetType();
+        object location = Activator.CreateInstance(locationType, locationArguments);
         Type listType = typeof(List<>).MakeGenericType(resourceLocationInterface);
         IList list = (IList)Activator.CreateInstance(listType);
         list.Add(location);
@@ -185,7 +200,7 @@ internal static class DevAddressables
         return true;
     }
 
-    private static void BridgeProvide(object handle)
+    public static void BridgeProvide(object handle)
     {
         object location = handle?.GetType().GetProperty("Location")?.GetValue(handle, null);
         string guid = location?.GetType().GetProperty("InternalId")?.GetValue(location, null) as string;
