@@ -394,7 +394,7 @@ namespace UnityExplorer.Runtime
         private static object ParametersOf(object obj) => Field(obj, "aircraftParameters").GetValue(obj);
         private static void SetParameters(object obj, object value) => Field(obj, "aircraftParameters").SetValue(obj, value);
         private static string GetKey(object obj) => Field(obj, "jsonKey").GetValue(obj) as string;
-        private static void InvalidateAircraftCache(object encyclopedia) => encyclopediaType.GetField("aircraftAndVehiclesCache", BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(encyclopedia, null);
+        internal static void InvalidateAircraftCache(object encyclopedia) => encyclopediaType.GetField("aircraftAndVehiclesCache", BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(encyclopedia, null);
         private static Type FindType(string name) => AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(name, false)).FirstOrDefault(t => t != null);
         private static string MakeSlug(string value)
         {

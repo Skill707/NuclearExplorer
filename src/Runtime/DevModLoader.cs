@@ -318,8 +318,11 @@ internal static class DevModLoader
             RemoveRegistrations(currentEncyclopedia, loadedMods);
             RestoreAppliedValues();
             RegisterDefinitions(currentEncyclopedia, replacements);
+            AircraftCatalog.InvalidateAircraftCache(currentEncyclopedia);
             ApplyOperations(replacements, newApplied);
+            ApplyPendingRulesToCurrentHangars(newApplied);
             Dictionary<string, UnityEngine.Object> newAddressableAssets = BuildAddressableAssets(replacements);
+            RefreshActiveAircraftViews(loadedMods, replacements);
             // All references used by the registered definitions and prefabs are now resident.
             // Unload(false) releases the bundle file so Unity Editor can overwrite the dev output.
             foreach (LoadedMod old in loadedMods)
@@ -354,8 +357,10 @@ internal static class DevModLoader
                 if (loadedMods.Count > 0 && currentEncyclopedia != null)
                 {
                     RegisterExistingDefinitions(currentEncyclopedia, loadedMods);
+                    AircraftCatalog.InvalidateAircraftCache(currentEncyclopedia);
                     var restoredValues = new List<AppliedValue>();
                     ApplyOperations(loadedMods, restoredValues);
+                    ApplyPendingRulesToCurrentHangars(restoredValues);
                     foreach (AppliedValue previous in previousApplied)
                         if (previous.Target != null && (!(previous.Target is UnityEngine.Object target) || target))
                             TrySetMember(previous.Target, previous.MemberPath, previous.ReplacementValue);
@@ -714,8 +719,141 @@ internal static class DevModLoader
         }
     }
 
+    private static void RefreshActiveAircraftViews(List<LoadedMod> previous, List<LoadedMod> replacements)
+    {
+        var previousKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (LoadedMod mod in previous)
+        foreach (UnityEngine.Object definition in mod.RegisteredDefinitions)
+        {
+            string key = GetStringMember(definition, "jsonKey");
+            if (!IsBlank(key)) previousKeys.Add(key);
+        }
+
+        var replacementsByKey = new Dictionary<string, UnityEngine.Object>(StringComparer.Ordinal);
+        foreach (LoadedMod mod in replacements)
+        foreach (UnityEngine.Object definition in mod.RegisteredDefinitions)
+        {
+            string key = GetStringMember(definition, "jsonKey");
+            if (!IsBlank(key) && previousKeys.Contains(key)) replacementsByKey[key] = definition;
+        }
+        if (replacementsByKey.Count == 0) return;
+        RuntimeHelper.StartCoroutine(RefreshActiveAircraftViewsNextFrame(replacementsByKey));
+    }
+
+    private static IEnumerator RefreshActiveAircraftViewsNextFrame(Dictionary<string, UnityEngine.Object> replacementsByKey)
+    {
+        // Match Aircraft Designer: let the current Update finish before removing and respawning its preview.
+        yield return null;
+        RefreshActiveAircraftViews(replacementsByKey);
+    }
+
+    private static void RefreshActiveAircraftViews(Dictionary<string, UnityEngine.Object> replacementsByKey)
+    {
+        Type browserType = ResolveType("EncyclopediaBrowser");
+        if (browserType != null)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            FieldInfo browseListField = browserType.GetField("browseList", flags);
+            FieldInfo indexField = browserType.GetField("index", flags);
+            MethodInfo removeUnit = browserType.GetMethod("RemoveUnit", flags, null, Type.EmptyTypes, null);
+            MethodInfo spawnAircraft = browserType.GetMethods(flags).FirstOrDefault(method => method.Name == "SpawnAircraft" &&
+                method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType.Name == "AircraftDefinition");
+            if (browseListField != null && indexField != null && removeUnit != null && spawnAircraft != null)
+            {
+                foreach (UnityEngine.Object found in RuntimeHelper.FindObjectsOfTypeAll(browserType))
+                {
+                    if (!(found is Component browser) || !browser || !browser.gameObject.activeInHierarchy) continue;
+                    try
+                    {
+                        IList browseList = browseListField.GetValue(browser) as IList;
+                        if (browseList == null) continue;
+                        bool selectedChanged = false;
+                        UnityEngine.Object selectedReplacement = null;
+                        int selectedIndex = Convert.ToInt32(indexField.GetValue(browser));
+                        for (int i = 0; i < browseList.Count; i++)
+                        {
+                            string key = GetStringMember(browseList[i], "jsonKey");
+                            if (!replacementsByKey.TryGetValue(key ?? string.Empty, out UnityEngine.Object replacement)) continue;
+                            if (ReferenceEquals(browseList[i], replacement)) continue;
+                            browseList[i] = replacement;
+                            if (i == selectedIndex)
+                            {
+                                selectedChanged = true;
+                                selectedReplacement = replacement;
+                            }
+                        }
+
+                        if (selectedChanged && selectedReplacement)
+                        {
+                            removeUnit.Invoke(browser, null);
+                            spawnAircraft.Invoke(browser, new object[] { selectedReplacement });
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        ExplorerCore.LogWarning("Could not refresh Encyclopedia aircraft preview after dev update: " + (ex.InnerException ?? ex));
+                    }
+                }
+            }
+        }
+
+        Type selectionType = ResolveType("AircraftSelectionMenu");
+        if (selectionType == null) return;
+        const BindingFlags selectionFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        FieldInfo selectedTypeField = selectionType.GetField("selectedType", selectionFlags);
+        FieldInfo aircraftSelectionField = selectionType.GetField("aircraftSelection", selectionFlags);
+        MethodInfo setSelectedType = selectionType.GetMethods(selectionFlags).FirstOrDefault(method => method.Name == "SetSelectedType" &&
+            method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType.Name == "AircraftDefinition");
+        if (selectedTypeField == null || aircraftSelectionField == null || setSelectedType == null) return;
+        foreach (UnityEngine.Object found in RuntimeHelper.FindObjectsOfTypeAll(selectionType))
+        {
+            if (!(found is Component menu) || !menu || !menu.gameObject.activeInHierarchy) continue;
+            try
+            {
+                // AircraftSelectionMenu builds its own list when the purchase screen opens.
+                // Re-registering the definition does not update that snapshot. SetSelectedType
+                // searches this list and immediately spawns its preview, so calling it first
+                // leaves selectionIndex at -1 and destroys the preview update.
+                IList aircraftSelection = aircraftSelectionField.GetValue(menu) as IList;
+                if (aircraftSelection == null) continue;
+                for (int i = 0; i < aircraftSelection.Count; i++)
+                {
+                    string itemKey = GetStringMember(aircraftSelection[i], "jsonKey");
+                    if (replacementsByKey.TryGetValue(itemKey ?? string.Empty, out UnityEngine.Object itemReplacement))
+                        aircraftSelection[i] = itemReplacement;
+                }
+
+                object selected = selectedTypeField.GetValue(menu);
+                string key = GetStringMember(selected, "jsonKey");
+                if (replacementsByKey.TryGetValue(key ?? string.Empty, out UnityEngine.Object replacement) &&
+                    !ReferenceEquals(selected, replacement))
+                {
+                    // Keep the list slot stable; SetSelectedType can now resolve the new
+                    // definition and rebuild the preview using the normal game code path.
+                    setSelectedType.Invoke(menu, new object[] { replacement });
+                }
+            }
+            catch (Exception ex)
+            {
+                ExplorerCore.LogWarning("Could not refresh aircraft selection preview after dev update: " + (ex.InnerException ?? ex));
+            }
+        }
+    }
+
     private static void BeforeAddHangar(object __instance, object hangar)
         => ApplyHangarRules(hangar, appliedValues);
+
+    private static void ApplyPendingRulesToCurrentHangars(List<AppliedValue> applied)
+    {
+        Type hangarType = ResolveType("Hangar");
+        if (hangarType == null) return;
+        foreach (UnityEngine.Object found in RuntimeHelper.FindObjectsOfTypeAll(hangarType))
+        {
+            if (!(found is Component hangar) || !hangar || !hangar.gameObject.scene.IsValid()) continue;
+            try { ApplyHangarRules(hangar, applied); }
+            catch (Exception ex) { ExplorerCore.LogWarning("Could not refresh existing hangar aircraft after dev update: " + ex); }
+        }
+    }
 
     private static void ApplyHangarRules(object hangar, List<AppliedValue> applied)
     {
