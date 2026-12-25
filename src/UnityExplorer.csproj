@@ -56,10 +56,10 @@
     <Move SourceFiles="$(PackageOut)$(AssemblyName).dll" DestinationFolder="$(PackageOut)$(PackageDir)" Condition="'$(PackageDir)' != ''" />
     <Move SourceFiles="$(PackageOut)$(UniverseLibDll)" DestinationFolder="$(PackageOut)$(PackageLibDir)" Condition="'$(PackageLibDir)' != ''" />
     <PropertyGroup Condition="'$(Configuration)' == 'BIE5_Mono'">
-      <SP2GameManagedPath Condition="'$(SP2GameManagedPath)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\SimplePlanes 2\SimplePlanes 2_Data\Managed</SP2GameManagedPath>
+      <SP2ReferencePath Condition="'$(SP2ReferencePath)' == ''">$(MSBuildProjectDirectory)\..\lib\SP2JWing</SP2ReferencePath>
     </PropertyGroup>
-    <Exec Condition="'$(Configuration)' == 'BIE5_Mono'" Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/../SP2JWing/SP2JWing.Physics.csproj&quot; -c Release --nologo -p:GameManagedPath=&quot;$(SP2GameManagedPath)&quot;" />
-    <Copy Condition="'$(Configuration)' == 'BIE5_Mono'" SourceFiles="$(MSBuildProjectDirectory)/../SP2JWing/bin/Release/netstandard2.1/SP2JWing.Physics.dll;$(SP2GameManagedPath)/MathNet.Numerics.dll" DestinationFolder="$(PackageOut)$(PackageDir)" />
+    <Exec Condition="'$(Configuration)' == 'BIE5_Mono'" Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/../SP2JWing/SP2JWing.Physics.csproj&quot; -c Release --nologo -p:GameManagedPath=&quot;$(SP2ReferencePath)&quot;" />
+    <Copy Condition="'$(Configuration)' == 'BIE5_Mono'" SourceFiles="$(MSBuildProjectDirectory)/../SP2JWing/bin/Release/netstandard2.1/SP2JWing.Physics.dll;$(SP2ReferencePath)/MathNet.Numerics.dll" DestinationFolder="$(PackageOut)$(PackageDir)" />
     <Exec Condition="'$(Configuration)' == 'BIE5_Mono'" Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/../RotorShaft2/NuclearExplorer.Rotor.csproj&quot; -c Release --nologo" />
     <Copy Condition="'$(Configuration)' == 'BIE5_Mono'" SourceFiles="$(MSBuildProjectDirectory)/../RotorShaft2/bin/Release/net472/NuclearExplorer.Rotor.dll" DestinationFolder="$(PackageOut)$(PackageDir)" />
     <ZipDirectory SourceDirectory="$(PackageOut)" DestinationFile="../Release/$(PackageName).zip" Overwrite="true" Condition="'$(CreateReleaseArchive)' != 'false'" />

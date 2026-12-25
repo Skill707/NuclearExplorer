@@ -8,7 +8,7 @@
 dotnet build SP2JWing\SP2JWing.Physics.csproj -c Release
 ```
 
-Результат — `bin/Release/netstandard2.1/SP2JWing.Physics.dll`. Для сборки по умолчанию используются файлы Unity и `MathNet.Numerics.dll` из установленной SimplePlanes 2 в стандартной папке Steam; другой каталог `Managed` можно задать через `-p:GameManagedPath=...`. `Game.dll` в проект не подключается и собранной библиотеке не требуется.
+Результат — `bin/Release/netstandard2.1/SP2JWing.Physics.dll`. Для сборки по умолчанию используются файлы Unity и `MathNet.Numerics.dll` из `lib/SP2JWing`; другой каталог можно задать через `-p:GameManagedPath=...`. `Game.dll` в проект не подключается и собранной библиотеке не требуется.
 
 `Physics/` — собираемая копия аэродинамического ядра: сечения, атмосфера, поляра, расчёт сил и моментов, управляющие поверхности и lifting-line solver. Исходные методы расчёта сохранены; отличия ограничены отделением входов от систем SP2:
 
@@ -80,6 +80,6 @@ frame.Controls[controlStart + 1] = brakeInput;
 
 Обычную управляющую поверхность можно связать с крылом через поле `AeroPart2.StandardFlapWing` на самой поверхности. На ней также нужен игровой `ControlSurface`. Фактический угол привода изменяет поляру связанного крыла через расчёт `StandardFlap`; отдельная сила связанной поверхности не создаётся. Доля хорды и размаха приблизительно определяются по границам мешей, а результат выводится в лог. Раскрывающиеся поверхности с `maxSplit` пока не подключены к `BrakeFlap`.
 
-Для сборки DLL мода библиотеку SP2 нужно собирать с Unity DLL Nuclear Option, а путь к `MathNet.Numerics.dll` указать отдельно через `-p:MathNetPath=...`. При установке `SP2JWing.Physics.dll` и `MathNet.Numerics.dll` находятся рядом с `NuclearExplorer.Rotor.dll`.
+Для сборки DLL мода используются зависимости из `lib/SP2JWing`; альтернативный каталог можно указать через `-p:SP2ReferencePath=...`. При установке `SP2JWing.Physics.dll` и `MathNet.Numerics.dll` находятся рядом с `NuclearExplorer.Rotor.dll`.
 
 Код SP2 восстановлен из игровой сборки с помощью ILSpy; имена локальных переменных и представление сгенерированного компилятором кода могут отличаться от исходных.

@@ -5,7 +5,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>latest</LangVersion>
-    <GameManagedPath Condition="'$(GameManagedPath)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\SimplePlanes 2\SimplePlanes 2_Data\Managed</GameManagedPath>
+    <GameManagedPath Condition="'$(GameManagedPath)' == ''">$(MSBuildThisFileDirectory)..\lib\SP2JWing</GameManagedPath>
     <MathNetPath Condition="'$(MathNetPath)' == ''">$(GameManagedPath)\MathNet.Numerics.dll</MathNetPath>
   </PropertyGroup>
   <ItemGroup>
