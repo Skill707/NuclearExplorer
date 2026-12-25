@@ -170,6 +170,7 @@ internal static class DevModLoader
         public string MemberPath;
         public object OriginalValue;
         public object ReplacementValue;
+        public bool BundlePatch;
     }
 
     private static readonly List<LoadedMod> loadedMods = new();
@@ -177,6 +178,7 @@ internal static class DevModLoader
     private static Type encyclopediaType;
     private static bool patchInstalled;
     private static bool reloading;
+    private static bool reloadQueued;
     private static bool encyclopediaReloadPending;
     private static float nextScanTime;
     private static string observedFileSignature;
@@ -243,7 +245,7 @@ internal static class DevModLoader
 
     internal static void Update()
     {
-        if (!patchInstalled || currentEncyclopedia == null || reloading || Time.unscaledTime < nextScanTime) return;
+        if (!patchInstalled || currentEncyclopedia == null || reloading || reloadQueued || Time.unscaledTime < nextScanTime) return;
         nextScanTime = Time.unscaledTime + 0.5f;
         try
         {
@@ -265,9 +267,34 @@ internal static class DevModLoader
                 var loaded = loadedMods.FirstOrDefault(m => string.Equals(m.Path, path, StringComparison.OrdinalIgnoreCase));
                 return loaded == null || File.GetLastWriteTimeUtc(path).Ticks != loaded.LastWriteUtcTicks;
             });
-            if ((changed || encyclopediaReloadPending) && Time.unscaledTime - fileSignatureStableSince >= 1.5f) Reload();
+            if ((changed || encyclopediaReloadPending) && Time.unscaledTime - fileSignatureStableSince >= 1.5f)
+            {
+                if (paths.Length == 0 && loadedMods.Count == 0) Reload();
+                else
+                {
+                    reloadQueued = true;
+                    DevModStatus.Show("Updating dev mod...");
+                    RuntimeHelper.StartCoroutine(ReloadWithStatus());
+                }
+            }
         }
         catch (Exception ex) { ExplorerCore.LogWarning("Dev mod scan failed: " + ex); }
+    }
+
+    private static IEnumerator ReloadWithStatus()
+    {
+        yield return null;
+        try
+        {
+            Reload();
+            DevModStatus.Show("Dev mod updated", duration: 3f);
+        }
+        catch (Exception ex)
+        {
+            ExplorerCore.LogWarning("Dev mod update failed: " + ex);
+            DevModStatus.Show("Dev mod update failed - see log", error: true, duration: 8f);
+        }
+        finally { reloadQueued = false; }
     }
 
     private static void AfterEncyclopediaLoad(object __instance)
@@ -288,6 +315,7 @@ internal static class DevModLoader
         var replacements = new List<LoadedMod>();
         var newApplied = new List<AppliedValue>();
         var previousApplied = new List<AppliedValue>(appliedValues);
+        var definitionChanges = new List<Action>();
         try
         {
             foreach (string path in Directory.GetFiles(DirectoryPath, "*" + BundleExtension, SearchOption.TopDirectoryOnly)
@@ -315,9 +343,20 @@ internal static class DevModLoader
             foreach (LoadedMod mod in replacements)
                 ApplyPatches(mod, replacements, newApplied);
 
+            var previousIndices = new Dictionary<string, int>(StringComparer.Ordinal);
+            var previousDefinitions = new Dictionary<string, UnityEngine.Object>(StringComparer.Ordinal);
+            IList currentIndex = GetList(currentEncyclopedia, "IndexLookup");
+            foreach (LoadedMod old in loadedMods)
+            foreach (UnityEngine.Object definition in old.RegisteredDefinitions)
+            {
+                string key = GetStringMember(definition, "jsonKey");
+                int slot = currentIndex.IndexOf(definition);
+                if (!IsBlank(key) && slot >= 0) previousIndices[key] = slot;
+                if (!IsBlank(key) && definition.GetType().Name == "AircraftDefinition") previousDefinitions[key] = definition;
+            }
             RemoveRegistrations(currentEncyclopedia, loadedMods);
-            RestoreAppliedValues();
-            RegisterDefinitions(currentEncyclopedia, replacements);
+            RestoreValues(appliedValues, preserveBundlePatches: true);
+            RegisterDefinitions(currentEncyclopedia, replacements, previousIndices, previousDefinitions, definitionChanges);
             AircraftCatalog.InvalidateAircraftCache(currentEncyclopedia);
             ApplyOperations(replacements, newApplied);
             ApplyPendingRulesToCurrentHangars(newApplied);
@@ -350,6 +389,7 @@ internal static class DevModLoader
             RestoreValues(newApplied);
             try { RemoveRegistrations(currentEncyclopedia, replacements); }
             catch (Exception cleanupError) { ExplorerCore.LogError("Dev mod candidate cleanup failed: " + cleanupError); }
+            for (int i = definitionChanges.Count - 1; i >= 0; i--) definitionChanges[i]();
             foreach (LoadedMod candidate in replacements)
                 if (candidate.Bundle) candidate.Bundle.Unload(true);
             try
@@ -403,7 +443,8 @@ internal static class DevModLoader
         return assets;
     }
 
-    private static void RegisterDefinitions(object encyclopedia, List<LoadedMod> mods)
+    private static void RegisterDefinitions(object encyclopedia, List<LoadedMod> mods, Dictionary<string, int> previousIndices,
+        Dictionary<string, UnityEngine.Object> previousDefinitions, List<Action> definitionChanges)
     {
         if (encyclopedia == null) throw new InvalidOperationException("Encyclopedia is not ready.");
         int registeredCount = 0;
@@ -428,6 +469,11 @@ internal static class DevModLoader
                 object definition = asset;
                 string key = GetStringMember(definition, "jsonKey");
                 if (IsBlank(key)) throw new InvalidDataException("Mod definition has no jsonKey: " + asset.name);
+                if (previousDefinitions.TryGetValue(key, out UnityEngine.Object stable) && stable && stable.GetType() == asset.GetType())
+                {
+                    CopyAircraftDefinition(asset, stable, definitionChanges);
+                    asset = stable;
+                }
                 IDictionary dictionary = asset.GetType().Name == "WeaponMount" ? weaponLookup : lookup;
                 if (dictionary == null || dictionary.Contains(key)) throw new InvalidDataException("Duplicate or unavailable definition key: " + key);
                 string listName = DefinitionListName(asset.GetType().Name);
@@ -437,14 +483,43 @@ internal static class DevModLoader
                 else
                     asset.GetType().GetMethod("CacheMass", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(asset, null);
                 dictionary.Add(key, asset);
-                PropertyInfo lookupIndex = asset.GetType().GetProperty("LookupIndex", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                lookupIndex?.SetValue(asset, Convert.ChangeType(index.Count, Nullable.GetUnderlyingType(lookupIndex.PropertyType) ?? lookupIndex.PropertyType), null);
-                index.Add(asset);
+                PropertyInfo lookupIndex = ResolveType("INetworkDefinition")?.GetProperty("LookupIndex")
+                    ?? throw new MissingMemberException("INetworkDefinition.LookupIndex");
+                int slot = previousIndices.TryGetValue(key, out int previousSlot) && previousSlot < index.Count && index[previousSlot] == null
+                    ? previousSlot : index.Count;
+                lookupIndex.SetValue(asset, (int?)slot, null);
+                if (slot == index.Count) index.Add(asset); else index[slot] = asset;
                 mod.RegisteredDefinitions.Add(asset);
                 registeredCount++;
             }
         }
         ExplorerCore.Log("Registered " + registeredCount + " dev definition(s) from " + mods.Count + " bundle(s).");
+    }
+
+    private static void CopyAircraftDefinition(UnityEngine.Object source, UnityEngine.Object target, List<Action> undo)
+    {
+        for (Type type = source.GetType(); type != null && type != typeof(ScriptableObject); type = type.BaseType)
+        foreach (FieldInfo field in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+        {
+            if (field.IsStatic || field.IsInitOnly || field.IsNotSerialized ||
+                (!field.IsPublic && !field.IsDefined(typeof(SerializeField), true))) continue;
+            object oldValue = field.GetValue(target);
+            object newValue = field.GetValue(source);
+            undo.Add(() => field.SetValue(target, oldValue));
+            field.SetValue(target, ReferenceEquals(newValue, source) ? target : newValue);
+        }
+
+        GameObject prefab = GetMember(target, "unitPrefab") as GameObject;
+        Type unitType = ResolveType("Unit");
+        FieldInfo definitionField = unitType == null ? null : FindField(unitType, "definition");
+        if (prefab && definitionField != null)
+            foreach (Component unit in prefab.GetComponentsInChildren(unitType, true))
+                if (ReferenceEquals(definitionField.GetValue(unit), source))
+                {
+                    Component captured = unit;
+                    undo.Add(() => { if (captured) definitionField.SetValue(captured, source); });
+                    definitionField.SetValue(unit, target);
+                }
     }
 
     private static void ApplyOperations(List<LoadedMod> mods, List<AppliedValue> applied)
@@ -713,9 +788,13 @@ internal static class DevModLoader
             else
                 asset.GetType().GetMethod("CacheMass", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(asset, null);
             dictionary.Add(key, asset);
-            PropertyInfo lookupIndex = asset.GetType().GetProperty("LookupIndex", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            lookupIndex?.SetValue(asset, Convert.ChangeType(index.Count, Nullable.GetUnderlyingType(lookupIndex.PropertyType) ?? lookupIndex.PropertyType), null);
-            index.Add(asset);
+            PropertyInfo lookupIndex = ResolveType("INetworkDefinition")?.GetProperty("LookupIndex")
+                ?? throw new MissingMemberException("INetworkDefinition.LookupIndex");
+            int? oldSlot = (int?)lookupIndex.GetValue(asset, null);
+            int slot = oldSlot.HasValue && oldSlot.Value >= 0 && oldSlot.Value < index.Count && index[oldSlot.Value] == null
+                ? oldSlot.Value : index.Count;
+            lookupIndex.SetValue(asset, (int?)slot, null);
+            if (slot == index.Count) index.Add(asset); else index[slot] = asset;
         }
     }
 
@@ -757,7 +836,7 @@ internal static class DevModLoader
             FieldInfo indexField = browserType.GetField("index", flags);
             MethodInfo removeUnit = browserType.GetMethod("RemoveUnit", flags, null, Type.EmptyTypes, null);
             MethodInfo spawnAircraft = browserType.GetMethods(flags).FirstOrDefault(method => method.Name == "SpawnAircraft" &&
-                method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType.Name == "AircraftDefinition");
+                method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType.IsAssignableFrom(ResolveType("AircraftDefinition")));
             if (browseListField != null && indexField != null && removeUnit != null && spawnAircraft != null)
             {
                 foreach (UnityEngine.Object found in RuntimeHelper.FindObjectsOfTypeAll(browserType))
@@ -774,7 +853,6 @@ internal static class DevModLoader
                         {
                             string key = GetStringMember(browseList[i], "jsonKey");
                             if (!replacementsByKey.TryGetValue(key ?? string.Empty, out UnityEngine.Object replacement)) continue;
-                            if (ReferenceEquals(browseList[i], replacement)) continue;
                             browseList[i] = replacement;
                             if (i == selectedIndex)
                             {
@@ -823,14 +901,37 @@ internal static class DevModLoader
                         aircraftSelection[i] = itemReplacement;
                 }
 
+                object inventory = selectionType.GetField("aircraftInventoryMenu", selectionFlags)?.GetValue(menu);
+                if (inventory != null)
+                {
+                    Type inventoryType = inventory.GetType();
+                    IList buttons = inventoryType.GetField("listAircraftButtons", selectionFlags)?.GetValue(inventory) as IList;
+                    if (buttons != null)
+                        foreach (object button in buttons)
+                        {
+                            if (button == null) continue;
+                            FieldInfo definitionField = button.GetType().GetField("definition", selectionFlags);
+                            string buttonKey = GetStringMember(definitionField?.GetValue(button), "jsonKey");
+                            if (definitionField != null && replacementsByKey.TryGetValue(buttonKey ?? string.Empty, out UnityEngine.Object buttonReplacement))
+                                definitionField.SetValue(button, buttonReplacement);
+                        }
+                }
+
                 object selected = selectedTypeField.GetValue(menu);
                 string key = GetStringMember(selected, "jsonKey");
-                if (replacementsByKey.TryGetValue(key ?? string.Empty, out UnityEngine.Object replacement) &&
-                    !ReferenceEquals(selected, replacement))
+                if (replacementsByKey.TryGetValue(key ?? string.Empty, out UnityEngine.Object replacement))
                 {
                     // Keep the list slot stable; SetSelectedType can now resolve the new
                     // definition and rebuild the preview using the normal game code path.
                     setSelectedType.Invoke(menu, new object[] { replacement });
+                }
+                if (inventory != null)
+                {
+                    Type inventoryType = inventory.GetType();
+                    object inventorySelected = inventoryType.GetField("selectedType", selectionFlags)?.GetValue(inventory);
+                    string inventoryKey = GetStringMember(inventorySelected, "jsonKey");
+                    if (replacementsByKey.TryGetValue(inventoryKey ?? string.Empty, out UnityEngine.Object inventoryReplacement))
+                        inventoryType.GetMethod("SetSelectedType", selectionFlags)?.Invoke(inventory, new object[] { inventoryReplacement });
                 }
             }
             catch (Exception ex)
@@ -949,7 +1050,7 @@ internal static class DevModLoader
                     throw new InvalidDataException("Invalid patch target " + location?.id);
                 if (!TryApplyPatchLocation(target, location.memberPath, source, out object original, out object replacement))
                     throw new InvalidOperationException("Could not apply " + location.memberPath + " to " + target.GetType().FullName);
-                applied.Add(new AppliedValue { Target = target, MemberPath = location.memberPath, OriginalValue = original, ReplacementValue = replacement });
+                applied.Add(new AppliedValue { Target = target, MemberPath = location.memberPath, OriginalValue = original, ReplacementValue = replacement, BundlePatch = true });
             }
         }
     }
@@ -1273,11 +1374,12 @@ internal static class DevModLoader
 
     private static void RestoreAppliedValues() => RestoreValues(appliedValues);
 
-    private static void RestoreValues(List<AppliedValue> values)
+    private static void RestoreValues(List<AppliedValue> values, bool preserveBundlePatches = false)
     {
         for (int i = values.Count - 1; i >= 0; i--)
         {
             AppliedValue value = values[i];
+            if (preserveBundlePatches && value.BundlePatch) continue;
             if (value.Target != null && (!(value.Target is UnityEngine.Object unityTarget) || unityTarget))
                 TrySetMember(value.Target, value.MemberPath, value.OriginalValue);
         }
