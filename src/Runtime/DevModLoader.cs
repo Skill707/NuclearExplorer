@@ -185,6 +185,7 @@ internal static class DevModLoader
     private static bool encyclopediaReloadPending;
     private static float nextScanTime;
     private static string observedFileSignature;
+    private static string failedFileSignature;
     private static float fileSignatureStableSince;
     private static object currentEncyclopedia;
     private static readonly List<HangarRule> pendingHangars = new();
@@ -265,13 +266,15 @@ internal static class DevModLoader
             {
                 observedFileSignature = signature;
                 fileSignatureStableSince = Time.unscaledTime;
+                failedFileSignature = null;
             }
             bool changed = paths.Length != loadedMods.Count || paths.Any(path =>
             {
                 var loaded = loadedMods.FirstOrDefault(m => string.Equals(m.Path, path, StringComparison.OrdinalIgnoreCase));
                 return loaded == null || File.GetLastWriteTimeUtc(path).Ticks != loaded.LastWriteUtcTicks;
             });
-            if ((changed || encyclopediaReloadPending) && Time.unscaledTime - fileSignatureStableSince >= 1.5f)
+            if ((changed || encyclopediaReloadPending) && !string.Equals(signature, failedFileSignature, StringComparison.Ordinal) &&
+                Time.unscaledTime - fileSignatureStableSince >= 1.5f)
             {
                 if (paths.Length == 0 && loadedMods.Count == 0) Reload();
                 else
@@ -295,6 +298,7 @@ internal static class DevModLoader
         }
         catch (Exception ex)
         {
+            failedFileSignature = observedFileSignature;
             ExplorerCore.LogWarning("Dev mod update failed: " + ex);
             DevModStatus.Show(ex.Message.StartsWith("Mod code changed.", StringComparison.Ordinal)
                 ? "Mod code changed - restart game" : "Dev mod update failed - see log", error: true, duration: 8f);
