@@ -49,6 +49,8 @@ public static class ExplorerCore
 #if MONO
         try { AircraftCatalog.Initialize(); }
         catch (Exception ex) { LogWarning("Aircraft catalog initialization failed: " + ex); }
+        try { DevModLoader.Initialize(); }
+        catch (Exception ex) { LogWarning("Dev mod loader initialization failed: " + ex); }
 #endif
 
         Universe.Init(ConfigManager.Startup_Delay_Time.Value, LateInit, Log, new()
@@ -97,6 +99,7 @@ public static class ExplorerCore
         ExplorerKeybind.Update();
 #if MONO
         BlendMeshRegistry.Update();
+        DevModLoader.Update();
 #endif
     }
 
