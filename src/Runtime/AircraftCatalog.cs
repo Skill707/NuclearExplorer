@@ -168,7 +168,6 @@ namespace UnityExplorer.Runtime
                 try { Register(entry, original, encyclopedia); }
                 catch { AircraftNativeStorage.Delete(entry.StorageDirectory); throw; }
                 entries.Add(entry);
-                AircraftBlendExporter.Start(entry);
                 return entry;
             }
             catch

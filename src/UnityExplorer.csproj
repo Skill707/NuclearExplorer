@@ -68,7 +68,6 @@
   <ItemGroup>
     <EditorConfigFiles Remove=".editorconfig" />
     <EmbeddedResource Include="Runtime\BlendReader.py" LogicalName="NuclearExplorer.BlendReader.py" />
-    <EmbeddedResource Include="Runtime\AircraftBlendWriter.py" LogicalName="NuclearExplorer.AircraftBlendWriter.py" />
     <EmbeddedResource Include="..\native\BlenderIK\NuclearExplorerIK.dll" LogicalName="NuclearExplorer.BlenderIK.Win64" />
   </ItemGroup>
 
