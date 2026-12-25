@@ -19,6 +19,9 @@ internal static class DevModLoader
     }
 
     [Serializable]
+    private sealed class DevCodeManifest { public string[] assemblies; }
+
+    [Serializable]
     public sealed class AssetPatch
     {
         public LocationRef GameAsset;
@@ -190,6 +193,7 @@ internal static class DevModLoader
     private static readonly List<UnityEngine.Object> pendingLoadingImages = new();
     private static readonly Dictionary<string, object> missionGroups = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, UnityEngine.Object> addressableAssets = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> loadedCodeHashes = new(StringComparer.OrdinalIgnoreCase);
     private static MethodInfo jsonDeserializeMethod;
 
     private const string BundleExtension = ".nxmodbundle";
@@ -292,7 +296,8 @@ internal static class DevModLoader
         catch (Exception ex)
         {
             ExplorerCore.LogWarning("Dev mod update failed: " + ex);
-            DevModStatus.Show("Dev mod update failed - see log", error: true, duration: 8f);
+            DevModStatus.Show(ex.Message.StartsWith("Mod code changed.", StringComparison.Ordinal)
+                ? "Mod code changed - restart game" : "Dev mod update failed - see log", error: true, duration: 8f);
         }
         finally { reloadQueued = false; }
     }
@@ -333,6 +338,7 @@ internal static class DevModLoader
                         throw new InvalidDataException("Invalid manifest in " + Path.GetFileName(path));
                     if (manifest.schemaVersion > 4)
                         throw new InvalidDataException("Unsupported dev manifest schema " + manifest.schemaVersion);
+                    LoadModCode(bundle);
                     ExplorerCore.Log("Dev manifest " + manifest.modName + ": " + (manifest.Ops?.Count ?? 0) + " ops, " +
                         (manifest.Patches?.Count ?? 0) + " patches, " + (manifest.Addressables?.Count ?? 0) + " addressables.");
                     replacements.Add(new LoadedMod { Path = path, LastWriteUtcTicks = writeTicks, Bundle = bundle, Manifest = manifest });
@@ -417,6 +423,37 @@ internal static class DevModLoader
 
     internal static bool TryGetAddressableAsset(string guid, out UnityEngine.Object asset)
         => addressableAssets.TryGetValue(guid ?? string.Empty, out asset) && asset;
+
+    private static void LoadModCode(AssetBundle bundle)
+    {
+        TextAsset text = bundle.LoadAsset<TextAsset>("nx_code_manifest");
+        if (!text) return;
+        DevCodeManifest manifest = JsonUtility.FromJson<DevCodeManifest>(text.text);
+        foreach (string path in manifest?.assemblies ?? new string[0])
+        {
+            TextAsset code = bundle.LoadAsset<TextAsset>(path);
+            if (!code) throw new InvalidDataException("Mod assembly missing from bundle: " + path);
+            byte[] bytes = code.bytes;
+            string hash;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                hash = BitConverter.ToString(sha.ComputeHash(bytes));
+            string name = Path.GetFileName(path);
+            if (loadedCodeHashes.TryGetValue(name, out string existing))
+            {
+                if (existing != hash) throw new InvalidOperationException("Mod code changed. Restart the game to load " + name);
+                continue;
+            }
+            string assemblyName = name.EndsWith(".nxcode.bytes", StringComparison.OrdinalIgnoreCase)
+                ? name.Substring(0, name.Length - ".nxcode.bytes".Length) : name;
+            if (AppDomain.CurrentDomain.GetAssemblies().Any(a => string.Equals(a.GetName().Name, assemblyName, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Mod assembly name is already loaded: " + assemblyName);
+            Assembly loaded = Assembly.Load(bytes);
+            if (!string.Equals(loaded.GetName().Name, assemblyName, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Mod assembly name does not match: " + assemblyName);
+            loadedCodeHashes.Add(name, hash);
+            ExplorerCore.Log("Loaded dev mod code: " + assemblyName);
+        }
+    }
 
     internal static string[] GetAddressableGuids() => addressableAssets.Keys.ToArray();
 
