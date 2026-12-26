@@ -2,7 +2,7 @@ using System;
 using NuclearOption.DebugScripts;
 using UnityEngine;
 
-namespace NuclearExplorer.Rotor
+namespace NuclearExplorer.Aero
 {
     /// <summary>Displays the actual force applied by an AeroPart using the game's debug arrows.</summary>
     public sealed class AeroForceVisualization : MonoBehaviour

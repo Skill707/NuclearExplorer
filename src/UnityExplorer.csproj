@@ -60,6 +60,8 @@
     </PropertyGroup>
     <Exec Condition="'$(Configuration)' == 'BIE5_Mono'" Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/../SP2JWing/SP2JWing.Physics.csproj&quot; -c Release --nologo -p:GameManagedPath=&quot;$(SP2ReferencePath)&quot;" />
     <Copy Condition="'$(Configuration)' == 'BIE5_Mono'" SourceFiles="$(MSBuildProjectDirectory)/../SP2JWing/bin/Release/netstandard2.1/SP2JWing.Physics.dll;$(SP2ReferencePath)/MathNet.Numerics.dll" DestinationFolder="$(PackageOut)$(PackageDir)" />
+    <Exec Condition="'$(Configuration)' == 'BIE5_Mono'" Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/../AeroPart2/NuclearExplorer.Aero.csproj&quot; -c Release --nologo" />
+    <Copy Condition="'$(Configuration)' == 'BIE5_Mono'" SourceFiles="$(MSBuildProjectDirectory)/../AeroPart2/bin/Release/net472/NuclearExplorer.Aero.dll" DestinationFolder="$(PackageOut)$(PackageDir)" />
     <Exec Condition="'$(Configuration)' == 'BIE5_Mono'" Command="&quot;$(DOTNET_HOST_PATH)&quot; build &quot;$(MSBuildProjectDirectory)/../RotorShaft2/NuclearExplorer.Rotor.csproj&quot; -c Release --nologo" />
     <Copy Condition="'$(Configuration)' == 'BIE5_Mono'" SourceFiles="$(MSBuildProjectDirectory)/../RotorShaft2/bin/Release/net472/NuclearExplorer.Rotor.dll" DestinationFolder="$(PackageOut)$(PackageDir)" />
     <ZipDirectory SourceDirectory="$(PackageOut)" DestinationFile="../Release/$(PackageName).zip" Overwrite="true" Condition="'$(CreateReleaseArchive)' != 'false'" />

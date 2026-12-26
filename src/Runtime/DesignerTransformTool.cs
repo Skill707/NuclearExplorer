@@ -1012,7 +1012,7 @@ namespace UnityExplorer.Runtime
         private bool HasLiftProfile(Component part)
         {
             Type type = part.GetType();
-            if (type.FullName != "NuclearExplorer.Rotor.AeroPart2") return true;
+            if (type.FullName != "NuclearExplorer.Aero.AeroPart2") return true;
             if (aeroPart2NacaField == null)
                 aeroPart2NacaField = type.GetField("NACA", BindingFlags.Instance | BindingFlags.Public)
                     ?? throw new MissingFieldException(type.FullName, "NACA");

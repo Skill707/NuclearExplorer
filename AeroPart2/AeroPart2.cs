@@ -6,7 +6,7 @@ using Assets.Scripts.Craft.Wings.Physics;
 using Unity.Mathematics;
 using UnityEngine;
 
-namespace NuclearExplorer.Rotor
+namespace NuclearExplorer.Aero
 {
     /// <summary>An AeroPart whose optional aerodynamic forces are calculated by SP2JWing.</summary>
     public sealed class AeroPart2 : AeroPart

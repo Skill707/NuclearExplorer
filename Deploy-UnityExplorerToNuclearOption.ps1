@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $processName = 'NuclearOption'
 $sourceDir = Join-Path $PSScriptRoot 'Release\NuclearExplorer.BepInEx5.Mono\plugins\NuclearExplorer'
 $pluginDir = Join-Path $GameRoot 'BepInEx\plugins\NuclearExplorer'
-$dllNames = @('UnityExplorer.BIE5.Mono.dll', 'UniverseLib.Mono.dll', 'NuclearExplorer.Rotor.dll', 'SP2JWing.Physics.dll', 'MathNet.Numerics.dll')
+$dllNames = @('UnityExplorer.BIE5.Mono.dll', 'UniverseLib.Mono.dll', 'NuclearExplorer.Rotor.dll', 'NuclearExplorer.Aero.dll', 'SP2JWing.Physics.dll', 'MathNet.Numerics.dll')
 
 foreach ($dllName in $dllNames) {
     $sourceFile = Join-Path $sourceDir $dllName

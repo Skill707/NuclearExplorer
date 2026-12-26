@@ -1,6 +1,6 @@
 using UnityEngine;
 
-namespace NuclearExplorer.Rotor
+namespace NuclearExplorer.Aero
 {
     /// <summary>Approximates flap chord and span coverage from the parts' mesh bounds.</summary>
     internal static class AeroFlapGeometry
