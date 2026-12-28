@@ -47,9 +47,6 @@ public class ExplorerBehaviour : MonoBehaviour
     {
         if (quitting) return;
         quitting = true;
-#if MONO
-        UnityExplorer.Runtime.BlenderNativeIK.Shutdown();
-#endif
         if (UIManager.UIRoot)
             TryDestroy(UIManager.UIRoot.transform.root.gameObject);
 

@@ -98,7 +98,6 @@ public static class ExplorerCore
     {
         ExplorerKeybind.Update();
 #if MONO
-        BlendMeshRegistry.Update();
         DevModStatus.Update();
         DevModLoader.Update();
 #endif
