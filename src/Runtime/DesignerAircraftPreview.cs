@@ -14,7 +14,6 @@ namespace UnityExplorer.Runtime
         private readonly Dictionary<Transform, Transform> prefabTransforms = new();
         private readonly Dictionary<Transform, Transform> previewTransforms = new();
         private readonly Dictionary<Transform, TransformState> lastTransforms = new();
-        private readonly Dictionary<Transform, BlenderRigBone> rigBones = new();
         private readonly Dictionary<object, Component> inspectorOwners = new();
         private readonly List<ComponentState> hiddenComponents = new();
         private readonly HashSet<Component> hiddenSet = new();
@@ -189,43 +188,6 @@ namespace UnityExplorer.Runtime
 
         internal void MarkChanged() => HasUnsavedChanges = true;
 
-        internal void RefreshRig(BlenderRigLink source, BlenderRigLink view, BlenderRigDefinition definition)
-        {
-            if (!source || !view || !TryGetPrefabTransform(view.transform, out Transform sourceRoot) || sourceRoot != source.transform)
-                throw new InvalidOperationException("The designer armature mapping is unavailable.");
-            SyncTransforms();
-            BlenderRigLink.SourceUpdate sourcePlan = source.PrepareSourceUpdate(definition);
-            BlenderRigLink.SourceUpdate viewPlan = view.PrepareSourceUpdate(definition);
-            if (!sourcePlan.Before.Keys.OrderBy(name => name, StringComparer.Ordinal).SequenceEqual(
-                viewPlan.Before.Keys.OrderBy(name => name, StringComparer.Ordinal)))
-                throw new InvalidDataException("The designer and prefab armature hierarchies differ.");
-            source.ApplySourceUpdate(sourcePlan);
-            view.ApplySourceUpdate(viewPlan);
-            foreach (var pair in viewPlan.Before)
-            {
-                if (viewPlan.After.ContainsKey(pair.Key)) continue;
-                Transform oldView = pair.Value.transform;
-                Transform oldSource = sourcePlan.Before[pair.Key].transform;
-                prefabTransforms.Remove(oldView); previewTransforms.Remove(oldSource);
-                lastTransforms.Remove(oldView); rigBones.Remove(oldView);
-            }
-            foreach (var pair in viewPlan.After)
-            {
-                Transform viewBone = pair.Value.transform;
-                Transform sourceBone = sourcePlan.After[pair.Key].transform;
-                if (!prefabTransforms.ContainsKey(viewBone))
-                {
-                    prefabTransforms.Add(viewBone, sourceBone); previewTransforms.Add(sourceBone, viewBone);
-                    rigBones.Add(viewBone, pair.Value);
-                    pair.Value.enabled = false;
-                }
-            }
-            foreach (var pair in prefabTransforms)
-                if (pair.Key && (pair.Key == view.transform || pair.Key.IsChildOf(view.transform)))
-                    lastTransforms[pair.Key] = Capture(pair.Key);
-            MarkChanged();
-        }
-
         internal GameObject AddExportedPart(GameObject source, Transform parent)
         {
             if (!source || !parent || !TryGetPrefabTransform(parent, out Transform prefabParent) || !prefabParent)
@@ -264,8 +226,6 @@ namespace UnityExplorer.Runtime
                     prefabTransforms.Add(pair.Key, pair.Value);
                     previewTransforms.Add(pair.Value, pair.Key);
                     lastTransforms.Add(pair.Key, Capture(pair.Key));
-                    BlenderRigBone bone = pair.Key.GetComponent<BlenderRigBone>();
-                    if (bone) rigBones.Add(pair.Key, bone);
                 }
                 view.SetActive(part.activeSelf);
                 DisablePreviewBehaviours(view.transform);
@@ -274,7 +234,7 @@ namespace UnityExplorer.Runtime
             }
             catch
             {
-                foreach (var pair in added) { prefabTransforms.Remove(pair.Key); previewTransforms.Remove(pair.Value); lastTransforms.Remove(pair.Key); rigBones.Remove(pair.Key); }
+                foreach (var pair in added) { prefabTransforms.Remove(pair.Key); previewTransforms.Remove(pair.Value); lastTransforms.Remove(pair.Key); }
                 if (view) UnityEngine.Object.Destroy(view);
                 if (part) UnityEngine.Object.Destroy(part);
                 throw;
@@ -486,7 +446,6 @@ namespace UnityExplorer.Runtime
             prefabTransforms.Clear();
             previewTransforms.Clear();
             lastTransforms.Clear();
-            rigBones.Clear();
             inspectorOwners.Clear();
             entry = null;
         }
@@ -504,8 +463,6 @@ namespace UnityExplorer.Runtime
             foreach (var pair in prefabTransforms)
             {
                 lastTransforms.Add(pair.Key, Capture(pair.Key));
-                BlenderRigBone bone = pair.Key.GetComponent<BlenderRigBone>();
-                if (bone) rigBones.Add(pair.Key, bone);
             }
         }
 
@@ -549,23 +506,6 @@ namespace UnityExplorer.Runtime
                 }
                 TransformState current = Capture(preview);
                 TransformState last = lastTransforms[preview];
-                rigBones.TryGetValue(preview, out BlenderRigBone bone);
-                if (bone)
-                {
-                    // Save every bone's input independently from its IK-solved transform.
-                    BlenderRigBone savedBone = prefab.GetComponent<BlenderRigBone>();
-                    if (!savedBone) throw new InvalidOperationException("The prefab bone is unavailable.");
-                    if (savedBone.inputPosition != bone.inputPosition || savedBone.inputRotation != bone.inputRotation ||
-                        savedBone.inputScale != bone.inputScale || savedBone.restLocalPosition != bone.restLocalPosition ||
-                        savedBone.restLocalRotation != bone.restLocalRotation || savedBone.restLocalScale != bone.restLocalScale)
-                    {
-                        savedBone.inputPosition = bone.inputPosition; savedBone.inputRotation = bone.inputRotation; savedBone.inputScale = bone.inputScale;
-                        savedBone.restLocalPosition = bone.restLocalPosition; savedBone.restLocalRotation = bone.restLocalRotation; savedBone.restLocalScale = bone.restLocalScale;
-                        HasUnsavedChanges = true;
-                    }
-                    lastTransforms[preview] = current;
-                    continue;
-                }
                 if (current.Position == last.Position && current.Rotation == last.Rotation && current.Scale == last.Scale) continue;
                 if (preview == PreviewRoot.transform)
                 {
@@ -733,7 +673,7 @@ namespace UnityExplorer.Runtime
         private static void DisablePreviewBehaviours(Transform node)
         {
             foreach (Component component in node.gameObject.GetComponents<Component>())
-                if (component is Behaviour behaviour && !(component is Light) && !(component is Canvas) && !(component is BlenderRigLink))
+                if (component is Behaviour behaviour && !(component is Light) && !(component is Canvas))
                     behaviour.enabled = false;
             for (int i = 0; i < node.childCount; i++) DisablePreviewBehaviours(node.GetChild(i));
         }
@@ -754,7 +694,7 @@ namespace UnityExplorer.Runtime
                 if (!component) continue;
                 if (controlSurfaceType.IsInstanceOfType(component) && previewControlSurfaces.Add(component))
                     ownedControlSurfaces.Add(component);
-                if (component is Behaviour behaviour && !(component is Light) && !(component is Canvas) && !(component is BlenderRigLink))
+                if (component is Behaviour behaviour && !(component is Light) && !(component is Canvas))
                     behaviour.enabled = false;
                 if (IsType(component, "UnityEngine.Rigidbody"))
                 {
