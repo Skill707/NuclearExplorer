@@ -7,7 +7,8 @@ $ErrorActionPreference = 'Stop'
 $processName = 'NuclearOption'
 $sourceDir = Join-Path $PSScriptRoot 'Release\NuclearExplorer.BepInEx5.Mono\plugins\NuclearExplorer'
 $pluginDir = Join-Path $GameRoot 'BepInEx\plugins\NuclearExplorer'
-$dllNames = @('UnityExplorer.BIE5.Mono.dll', 'UniverseLib.Mono.dll', 'NuclearExplorer.Aero.dll', 'SP2JWing.Physics.dll', 'MathNet.Numerics.dll')
+$dllNames = @('UnityExplorer.BIE5.Mono.dll', 'UniverseLib.Mono.dll')
+$disabledDllNames = @('NuclearExplorer.Aero.dll', 'NuclearExplorer.Rotor.dll', 'SP2JWing.Physics.dll', 'MathNet.Numerics.dll')
 
 foreach ($dllName in $dllNames) {
     $sourceFile = Join-Path $sourceDir $dllName
@@ -27,7 +28,8 @@ if (-not (Test-Path -LiteralPath $pluginDir -PathType Container)) {
 
 $backupRoot = Join-Path $PSScriptRoot 'deploy-backups'
 $backupDir = Join-Path $backupRoot ('deploy-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-$existingFiles = @($dllNames | ForEach-Object { Join-Path $pluginDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+$managedDllNames = @($dllNames + $disabledDllNames)
+$existingFiles = @($managedDllNames | ForEach-Object { Join-Path $pluginDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
 if ($existingFiles.Count -gt 0) {
     New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
     foreach ($existingFile in $existingFiles) {
@@ -59,6 +61,14 @@ foreach ($dllName in $dllNames) {
         throw "Hash mismatch after copying $dllName"
     }
     Write-Host "Installed $dllName"
+}
+
+foreach ($dllName in $disabledDllNames) {
+    $installedFile = Join-Path $pluginDir $dllName
+    if (Test-Path -LiteralPath $installedFile -PathType Leaf) {
+        Remove-Item -LiteralPath $installedFile -Force
+        Write-Host "Removed disabled $dllName"
+    }
 }
 
 if ($existingFiles.Count -gt 0) {
